@@ -5,7 +5,16 @@ import type {
   IngestStatusResponse,
   CreateMCPServerRequest,
   CreateMCPServerResponse,
+  UpdateMCPServerRequest,
+  ListMCPServersResponse,
+  GetMCPServerResponse,
+  ConnectMCPServerRequest,
+  ConnectMCPServerResponse,
   RotateMCPServerTokenResponse,
+  MemoryStatsResponse,
+  ListCollectionsResponse,
+  ListEpisodesResponse,
+  EpisodeListItem,
   QueryRequest,
   QueryResponse,
   CreateCollectionRequest,
@@ -18,6 +27,13 @@ import type {
   CollectionSpec,
   UpdateTriggerRequest,
   UpdateTriggerResponse,
+  DeleteTriggerResponse,
+  TriggerRecord,
+  SkillManageParams,
+  SkillManageResponse,
+  ContextGraphSummaryResponse,
+  ContextGraphReadResponse,
+  ContextGraphProcedureSummary,
 } from './types';
 import {
   KronosError,
@@ -35,6 +51,7 @@ import { generateIdempotencyKey } from './utils';
 // Defaults shown below - override via .env file in kronos-lib directory
 const WORKER_URL = process.env.KRONOS_WORKER_URL || 'https://api.kronos.ai';
 const MASTRA_URL = process.env.KRONOS_MASTRA_URL || 'https://mastra.kronos.ai';
+const INTERNAL_CONTEXT_GRAPH_SKILL_NAME = '__internal_context_graph__';
 
 export class KronosClient {
   private readonly workerUrl: string;
@@ -225,30 +242,120 @@ export class KronosClient {
 
   /**
    * Create an MCP server scoped to the given collections.
-   * The token is returned only on create; store it securely.
-   * The url in the response is the full Worker URL to the MCP endpoint.
+   * Use connectMCPServer() to get a short-lived access token for MCP auth.
    */
   async createMCPServer(params: {
     tenant_user_id: string;
     name: string;
-    collection_ids: string[];
+    /** Omit or pass [] for "all collections" (search whole memory). */
+    collection_ids?: string[] | null;
     description?: string;
+    options?: {
+      /** Expose `search_skills` and `read_skill`. Defaults to true. */
+      exposeSkillsTool?: boolean;
+      /** Expose the read-only `context_graph` tool. Defaults to false. */
+      exposeContextGraphTool?: boolean;
+    };
   }): Promise<CreateMCPServerResponse> {
     const body: CreateMCPServerRequest = {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
-      collection_ids: params.collection_ids,
+      collection_ids: params.collection_ids ?? [],
       name: params.name,
       description: params.description,
+      options: {
+        exposeSkillsTool: params.options?.exposeSkillsTool ?? true,
+        exposeContextGraphTool: params.options?.exposeContextGraphTool ?? false,
+      },
     };
     const res = await this.workerFetch<{
       mcp_server_id: string;
-      token: string;
       url: string;
+      status: 'active' | 'disabled';
+      name: string;
+      description: string | null;
+      collection_ids: string[];
+      tool_capabilities: { skills: boolean; context_graph: boolean };
     }>('/v1/mcp-servers', { method: 'POST', json: body });
     return {
       mcp_server_id: res.mcp_server_id,
-      token: res.token,
+      url: res.url.startsWith('http') ? res.url : `${this.workerUrl}${res.url}`,
+      status: res.status,
+      name: res.name,
+      description: res.description,
+      collection_ids: res.collection_ids,
+      tool_capabilities: res.tool_capabilities ?? {
+        skills: true,
+        context_graph: false,
+      },
+    };
+  }
+
+  /**
+   * List MCP servers for a user. Returns metadata only (no token).
+   */
+  async listMCPServers(params: {
+    tenant_user_id: string;
+  }): Promise<ListMCPServersResponse> {
+    const path = `/v1/mcp-servers?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<ListMCPServersResponse>(path, { method: 'GET' });
+  }
+
+  /**
+   * Get MCP server details for a user by server ID. Returns metadata only (no token).
+   */
+  async getMCPServer(params: {
+    tenant_user_id: string;
+    serverId: string;
+  }): Promise<GetMCPServerResponse> {
+    const path = `/v1/mcp-servers/${params.serverId}?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<GetMCPServerResponse>(path, { method: 'GET' });
+  }
+
+  async updateMCPServer(params: {
+    tenant_user_id: string;
+    serverId: string;
+    tool_capabilities: {
+      skills: boolean;
+      context_graph: boolean;
+    };
+  }): Promise<GetMCPServerResponse> {
+    const body: UpdateMCPServerRequest = {
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+      tool_capabilities: params.tool_capabilities,
+    };
+
+    return this.workerFetch<GetMCPServerResponse>(`/v1/mcp-servers/${params.serverId}`, {
+      method: 'PUT',
+      json: body,
+    });
+  }
+
+  /**
+   * Connect to an MCP server by ID and receive a short-lived access token.
+   * Use the returned access_token as Bearer token when calling the MCP endpoint.
+   */
+  async connectMCPServer(params: {
+    tenant_user_id: string;
+    serverId: string;
+  }): Promise<ConnectMCPServerResponse> {
+    const body: ConnectMCPServerRequest = {
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    };
+    const res = await this.workerFetch<ConnectMCPServerResponse>(
+      `/v1/mcp-servers/${params.serverId}/connect`,
+      { method: 'POST', json: body }
+    );
+    return {
+      ...res,
       url: res.url.startsWith('http') ? res.url : `${this.workerUrl}${res.url}`,
     };
   }
@@ -267,6 +374,33 @@ export class KronosClient {
         json: { app_id: this.appId, tenant_user_id: params.tenant_user_id },
       }
     );
+  }
+
+  /**
+   * Get memory graph stats for a user (episode count, chunk count).
+   * Worker caches the response for 5 minutes per user.
+   */
+  async getMemoryStats(params: {
+    tenant_user_id: string;
+  }): Promise<MemoryStatsResponse> {
+    const path = `/v1/memory-stats?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<MemoryStatsResponse>(path, { method: 'GET' });
+  }
+
+  /**
+   * List collections for a user (id, name, episode_count). Cached 5 min per user (same KV as memory-stats).
+   */
+  async listCollections(params: {
+    tenant_user_id: string;
+  }): Promise<ListCollectionsResponse> {
+    const path = `/v1/collections?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<ListCollectionsResponse>(path, { method: 'GET' });
   }
 
   // ---------------------------------------------------------------------------
@@ -297,6 +431,7 @@ export class KronosClient {
   /**
    * Create a collection. A backfill job runs asynchronously to populate it.
    * If spec.allowed_source_types is omitted, it defaults to ['all'].
+   * Uses the Worker so the collections list cache is invalidated after create.
    */
   async createCollection(params: {
     tenant_user_id: string;
@@ -315,10 +450,50 @@ export class KronosClient {
       created_by: params.created_by,
       description: params.description,
     };
-    return this.mastraFetch<CreateCollectionResponse>('/v1/collections', {
+    return this.workerFetch<CreateCollectionResponse>('/v1/collections', {
       method: 'POST',
       json: body,
     });
+  }
+
+  /**
+   * List episodes with pagination and sorting.
+   * sort_by: created_at | ts | eventDate; order: asc | desc.
+   */
+  async listEpisodes(params: {
+    tenant_user_id: string;
+    limit?: number;
+    offset?: number;
+    sort_by?: 'created_at' | 'ts' | 'eventDate';
+    order?: 'asc' | 'desc';
+  }): Promise<ListEpisodesResponse> {
+    const limit = params.limit ?? 20;
+    const offset = params.offset ?? 0;
+    const sort_by = params.sort_by ?? 'created_at';
+    const order = params.order ?? 'desc';
+    const path = `/v1/episodes?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+      limit: String(limit),
+      offset: String(offset),
+      sort_by,
+      order,
+    }).toString()}`;
+    return this.workerFetch<ListEpisodesResponse>(path, { method: 'GET' });
+  }
+
+  /**
+   * Soft-delete a collection. Invalidates the collections list cache for that user.
+   */
+  async deleteCollection(params: {
+    tenant_user_id: string;
+    collection_id: string;
+  }): Promise<{ deleted: boolean }> {
+    const path = `/v1/collections/${encodeURIComponent(params.collection_id)}?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<{ deleted: boolean }>(path, { method: 'DELETE' });
   }
 
   /**
@@ -409,10 +584,13 @@ export class KronosClient {
     webhook_url: string;
     webhook_secret: string;
     action_description?: string;
+    skill_id?: string;
+    skill_version_id?: string;
     trigger_description?: string;
     trigger_type?: CreateTriggerRequest['trigger_type'];
     trigger_spec?: CreateTriggerRequest['trigger_spec'];
     next_run_at?: string;
+    on_triggered?: CreateTriggerRequest['on_triggered'];
     metadata?: Record<string, unknown>;
     idempotencyKey?: string;
   }): Promise<CreateTriggerResponse> {
@@ -422,10 +600,13 @@ export class KronosClient {
       webhook_url: params.webhook_url,
       webhook_secret: params.webhook_secret,
       action_description: params.action_description,
+      skill_id: params.skill_id,
+      skill_version_id: params.skill_version_id,
       trigger_description: params.trigger_description,
       trigger_type: params.trigger_type,
       trigger_spec: params.trigger_spec,
       next_run_at: params.next_run_at,
+      on_triggered: params.on_triggered,
       metadata: params.metadata,
     };
 
@@ -434,6 +615,24 @@ export class KronosClient {
       json: body,
       idempotencyKey: params.idempotencyKey,
     });
+  }
+
+  /**
+   * Get details for a specific trigger.
+   * Uses listTriggers and filters by trigger_id.
+   */
+  async getTriggerDetails(params: {
+    tenant_user_id: string;
+    trigger_id: string;
+  }): Promise<TriggerRecord> {
+    const response = await this.listTriggers({ tenant_user_id: params.tenant_user_id });
+    const trigger = response.triggers.find((t) => t.trigger_id === params.trigger_id);
+
+    if (!trigger) {
+      throw new KronosNotFoundError(`Trigger not found: ${params.trigger_id}`);
+    }
+
+    return trigger;
   }
 
   /**
@@ -447,7 +646,13 @@ export class KronosClient {
     tenant_user_id: string;
     trigger_id: string;
     webhook_url?: string;
+    trigger_type?: UpdateTriggerRequest['trigger_type'];
+    trigger_spec?: UpdateTriggerRequest['trigger_spec'];
+    next_run_at?: UpdateTriggerRequest['next_run_at'];
     action_description?: string;
+    skill_id?: string | null;
+    skill_version_id?: string | null;
+    on_triggered?: UpdateTriggerRequest['on_triggered'];
     status?: string;
     metadata?: Record<string, unknown>;
   }): Promise<UpdateTriggerResponse> {
@@ -455,7 +660,13 @@ export class KronosClient {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
       webhook_url: params.webhook_url,
+      trigger_type: params.trigger_type,
+      trigger_spec: params.trigger_spec,
+      next_run_at: params.next_run_at,
       action_description: params.action_description,
+      skill_id: params.skill_id,
+      skill_version_id: params.skill_version_id,
+      on_triggered: params.on_triggered,
       status: params.status,
       metadata: params.metadata,
     };
@@ -464,5 +675,204 @@ export class KronosClient {
       method: 'PUT',
       json: body,
     });
+  }
+
+  /**
+   * Delete a trigger.
+   */
+  async deleteTrigger(params: {
+    tenant_user_id: string;
+    trigger_id: string;
+  }): Promise<DeleteTriggerResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    });
+
+    return this.workerFetch<DeleteTriggerResponse>(
+      `/v1/triggers/${encodeURIComponent(params.trigger_id)}?${query.toString()}`,
+      { method: 'DELETE' }
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Skills API (Worker)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Canonical skills API with operation-based contract.
+   */
+  async manageSkill(params: SkillManageParams): Promise<SkillManageResponse> {
+    const idempotencyKey =
+      params.operation === 'create' || params.operation === 'update'
+        ? params.idempotencyKey
+        : undefined;
+
+    return this.workerFetch<SkillManageResponse>('/v1/skills/manage', {
+      method: 'POST',
+      json: {
+        ...params,
+        app_id: this.appId,
+      },
+      idempotencyKey,
+    });
+  }
+
+  private async resolveContextGraphSkillId(
+    tenantUserId: string
+  ): Promise<string | null> {
+    const listed = await this.manageSkill({
+      operation: 'list',
+      tenant_user_id: tenantUserId,
+      include_internal: true,
+    });
+
+    const match = (listed.skills ?? []).find(
+      (skill) => skill.name === INTERNAL_CONTEXT_GRAPH_SKILL_NAME
+    );
+
+    return match?.skill_id ?? null;
+  }
+
+  private parseContextGraphProcedures(
+    files: Array<{ path: string; content?: string }>
+  ): ContextGraphProcedureSummary[] {
+    return files
+      .filter((file) => file.path.startsWith('procedures/') && file.path.endsWith('.md'))
+      .map((file) => {
+        const content = file.content ?? '';
+        const normalized = content.replace(/\r\n/g, '\n');
+
+        if (normalized.startsWith('---\n')) {
+          const endIndex = normalized.indexOf('\n---\n', 4);
+          if (endIndex !== -1) {
+            const frontmatter = normalized.slice(4, endIndex);
+            const metadata: Record<string, string> = {};
+            for (const line of frontmatter.split('\n')) {
+              const separatorIndex = line.indexOf(':');
+              if (separatorIndex === -1) continue;
+              const key = line.slice(0, separatorIndex).trim();
+              const value = line.slice(separatorIndex + 1).trim();
+              if (key && value) {
+                metadata[key] = value;
+              }
+            }
+
+            return {
+              title: metadata.title || (file.path.split('/').pop() ?? file.path),
+              description: metadata.description || '',
+              path: file.path,
+            };
+          }
+        }
+
+        const lines = content.split(/\r?\n/);
+        const titleLine = lines.find((line) => line.startsWith('# '));
+        const title = titleLine ? titleLine.replace(/^#\s+/, '').trim() : file.path.split('/').pop() ?? file.path;
+        const description =
+          lines
+            .slice(1)
+            .map((line) => line.trim())
+            .find((line) => line.length > 0 && !line.startsWith('#')) ?? '';
+
+        return {
+          title,
+          description,
+          path: file.path,
+        };
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async getContextGraph(params: {
+    tenant_user_id: string;
+  }): Promise<ContextGraphSummaryResponse> {
+    const skillId = await this.resolveContextGraphSkillId(params.tenant_user_id);
+    if (!skillId) {
+      return {
+        skill_id: null,
+        procedures: [],
+      };
+    }
+
+    const treeResult = await this.manageSkill({
+      operation: 'read',
+      tenant_user_id: params.tenant_user_id,
+      skill_id: skillId,
+      mode: 'tree',
+    });
+
+    const procedurePaths = (treeResult.tree ?? [])
+      .filter((node) => node.kind === 'file' && node.path.startsWith('procedures/') && node.path.endsWith('.md'))
+      .map((node) => node.path);
+
+    if (procedurePaths.length === 0) {
+      return {
+        skill_id: skillId,
+        procedures: [],
+      };
+    }
+
+    const filesResult = await this.manageSkill({
+      operation: 'read',
+      tenant_user_id: params.tenant_user_id,
+      skill_id: skillId,
+      mode: 'files',
+      files: procedurePaths,
+      fileContent: 'full',
+    });
+
+    return {
+      skill_id: skillId,
+      procedures: this.parseContextGraphProcedures(filesResult.files ?? []),
+    };
+  }
+
+  async readContextGraph(params: {
+    tenant_user_id: string;
+    path?: string;
+  }): Promise<ContextGraphReadResponse> {
+    const skillId = await this.resolveContextGraphSkillId(params.tenant_user_id);
+    const requestedPath = params.path?.trim() || 'SKILL.md';
+
+    if (!skillId) {
+      return {
+        skill_id: null,
+        path: requestedPath,
+        content: null,
+      };
+    }
+
+    if (requestedPath === 'SKILL.md') {
+      const result = await this.manageSkill({
+        operation: 'read',
+        tenant_user_id: params.tenant_user_id,
+        skill_id: skillId,
+        mode: 'instructions',
+      });
+
+      return {
+        skill_id: skillId,
+        path: 'SKILL.md',
+        content: result.instructions ?? null,
+      };
+    }
+
+    const result = await this.manageSkill({
+      operation: 'read',
+      tenant_user_id: params.tenant_user_id,
+      skill_id: skillId,
+      mode: 'files',
+      files: [requestedPath],
+      fileContent: 'full',
+    });
+
+    const file = (result.files ?? []).find((entry) => entry.path === requestedPath);
+
+    return {
+      skill_id: skillId,
+      path: requestedPath,
+      content: file?.content ?? null,
+    };
   }
 }

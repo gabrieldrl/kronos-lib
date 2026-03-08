@@ -35,13 +35,18 @@ const { ingest_id } = await client.ingest({
 // Check ingest status
 const status = await client.getIngestStatus(ingest_id);
 
-// Create an MCP server (token returned only on create)
+// Create an MCP server
 const mcp = await client.createMCPServer({
   name: 'My MCP Server',
   collection_ids: ['col-1', 'col-2'],
   description: 'Optional description',
 });
-// mcp.url is the full MCP endpoint; mcp.token is the Bearer token for MCP clients.
+
+// Connect to the MCP server (short-lived access token, ~1 day)
+const connection = await client.connectMCPServer({
+  serverId: mcp.mcp_server_id,
+});
+// connection.url is the full MCP endpoint; connection.access_token is the Bearer token.
 
 // Query the knowledge graph
 const results = await client.query({
@@ -85,8 +90,11 @@ await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 
 ### MCP Servers (Worker)
 
-- **`createMCPServer(params)`** – Create an MCP server. Requires `name`, `collection_ids`. Optional: `description`. Returns `{ mcp_server_id, token, url }`. The `token` is shown only on create; the `url` is the full MCP endpoint.
-- **`rotateMCPServerToken(serverId)`** – Rotate the MCP server token. Returns `{ token }` (only on rotate).
+- **`createMCPServer(params)`** – Create an MCP server. Requires `name`, `collection_ids`. Optional: `description`. Returns MCP server metadata including `mcp_server_id`.
+- **`listMCPServers(params)`** – List MCP servers for a user. Returns metadata only (no token).
+- **`getMCPServer(params)`** – Get MCP server metadata by `serverId` (no token).
+- **`connectMCPServer(params)`** – Issue a short-lived MCP access token for a server. Returns `{ mcp_server_id, url, access_token, expires_at }`.
+- **`rotateMCPServerToken(serverId)`** – Legacy token rotation endpoint (generally not needed with short-lived connect tokens).
 
 ### Query (Mastra)
 
@@ -132,7 +140,7 @@ try {
 All request/response types are exported:
 
 - `IngestRequest`, `IngestResponse`, `IngestStatusResponse`
-- `CreateMCPServerRequest`, `CreateMCPServerResponse`
+- `CreateMCPServerRequest`, `CreateMCPServerResponse`, `MCPServerDetails`, `ListMCPServersResponse`, `GetMCPServerResponse`, `ConnectMCPServerRequest`, `ConnectMCPServerResponse`
 - `RotateMCPServerTokenRequest`, `RotateMCPServerTokenResponse`
 - `QueryRequest`, `QueryResponse`, `EpisodeResult`, `EntityResult`, `AttributeResult`
 - `CollectionSpec`, `CreateCollectionRequest`, `CreateCollectionResponse`
