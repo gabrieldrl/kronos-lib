@@ -12,19 +12,17 @@ import type {
   ConnectMCPServerResponse,
   RotateMCPServerTokenResponse,
   MemoryStatsResponse,
-  ListCollectionsResponse,
-  ListEpisodesResponse,
-  EpisodeListItem,
-  QueryRequest,
-  QueryResponse,
-  CreateCollectionRequest,
-  CreateCollectionResponse,
-  RefreshCollectionsRequest,
-  RefreshCollectionsResponse,
+  ScratchsheetResponse,
+  ListScopesResponse,
+  GetScopeResponse,
+  CreateScopeRequest,
+  CreateScopeResponse,
+  UpdateScopeResponse,
   CreateTriggerRequest,
   CreateTriggerResponse,
+  CreateFrontendTokenResponse,
   ListTriggersResponse,
-  CollectionSpec,
+  ScopeSpec,
   UpdateTriggerRequest,
   UpdateTriggerResponse,
   DeleteTriggerResponse,
@@ -126,7 +124,7 @@ export class KronosClient {
   // ---------------------------------------------------------------------------
   private async workerFetch<T>(
     path: string,
-    options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; json?: object; idempotencyKey?: string } = {}
+    options: { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; json?: object; idempotencyKey?: string } = {}
   ): Promise<T> {
     const { json, idempotencyKey, method } = options;
     const headers: Record<string, string> = {
@@ -202,12 +200,14 @@ export class KronosClient {
 
   /**
    * Submit a document for ingestion.
-   * @param params - source_type, content, optional metadata and idempotencyKey
+   * @param params - source_type, content, optional metadata, addToMemory, and idempotencyKey
    * @returns ingest_id
    */
   async ingest(params: {
     tenant_user_id: string;
     source_type: string;
+    priority?: 'low' | 'medium' | 'high';
+    addToMemory?: boolean;
     content: { type: 'text'; text: string };
     metadata?: Record<string, unknown>;
     idempotencyKey?: string;
@@ -217,6 +217,8 @@ export class KronosClient {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
       source_type: params.source_type,
+      priority: params.priority,
+      addToMemory: params.addToMemory,
       content: params.content,
       metadata: params.metadata,
     };
@@ -241,14 +243,14 @@ export class KronosClient {
   // ---------------------------------------------------------------------------
 
   /**
-   * Create an MCP server scoped to the given collections.
+   * Create an MCP server scoped to the given scopes.
    * Use connectMCPServer() to get a short-lived access token for MCP auth.
    */
   async createMCPServer(params: {
     tenant_user_id: string;
     name: string;
-    /** Omit or pass [] for "all collections" (search whole memory). */
-    collection_ids?: string[] | null;
+    /** Omit or pass [] for all-memory access. */
+    scope_ids?: string[] | null;
     description?: string;
     options?: {
       /** Expose `search_skills` and `read_skill`. Defaults to true. */
@@ -260,7 +262,7 @@ export class KronosClient {
     const body: CreateMCPServerRequest = {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
-      collection_ids: params.collection_ids ?? [],
+      scope_ids: params.scope_ids ?? [],
       name: params.name,
       description: params.description,
       options: {
@@ -274,7 +276,7 @@ export class KronosClient {
       status: 'active' | 'disabled';
       name: string;
       description: string | null;
-      collection_ids: string[];
+      scope_ids: string[];
       tool_capabilities: { skills: boolean; context_graph: boolean };
     }>('/v1/mcp-servers', { method: 'POST', json: body });
     return {
@@ -283,7 +285,7 @@ export class KronosClient {
       status: res.status,
       name: res.name,
       description: res.description,
-      collection_ids: res.collection_ids,
+      scope_ids: res.scope_ids,
       tool_capabilities: res.tool_capabilities ?? {
         skills: true,
         context_graph: false,
@@ -377,7 +379,7 @@ export class KronosClient {
   }
 
   /**
-   * Get memory graph stats for a user (episode count, chunk count).
+   * Get memory stats for a user (total claim count across entire memory graph).
    * Worker caches the response for 5 minutes per user.
    */
   async getMemoryStats(params: {
@@ -391,129 +393,126 @@ export class KronosClient {
   }
 
   /**
-   * List collections for a user (id, name, episode_count). Cached 5 min per user (same KV as memory-stats).
+   * Read the current scratchsheet document for a user.
    */
-  async listCollections(params: {
+  async getScratchsheet(params: {
     tenant_user_id: string;
-  }): Promise<ListCollectionsResponse> {
-    const path = `/v1/collections?${new URLSearchParams({
+  }): Promise<ScratchsheetResponse> {
+    const path = `/v1/scratchsheet?${new URLSearchParams({
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
     }).toString()}`;
-    return this.workerFetch<ListCollectionsResponse>(path, { method: 'GET' });
+    return this.workerFetch<ScratchsheetResponse>(path, { method: 'GET' });
   }
 
-  // ---------------------------------------------------------------------------
-  // Query API (Mastra)
-  // ---------------------------------------------------------------------------
-
   /**
-   * Query the knowledge graph. Returns episodes, entities, attributes, and an optional direct answer.
+   * List scopes for a user. Returns full scope details. Cached 5 min per user.
    */
-  async query(params: {
+  async listScopes(params: {
     tenant_user_id: string;
-    query: string;
-    collection_ids: string[];
-  }): Promise<QueryResponse> {
-    const body: QueryRequest = {
-      query: params.query,
+  }): Promise<ListScopesResponse> {
+    const path = `/v1/scopes?${new URLSearchParams({
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
-      collection_ids: params.collection_ids,
-    };
-    return this.mastraFetch<QueryResponse>('/v1/query', { method: 'POST', json: body });
+    }).toString()}`;
+    return this.workerFetch<ListScopesResponse>(path, { method: 'GET' });
+  }
+
+  /**
+   * Get a single scope by ID. Returns full scope details.
+   */
+  async getScope(params: {
+    tenant_user_id: string;
+    scope_id: string;
+  }): Promise<GetScopeResponse> {
+    const path = `/v1/scopes/${encodeURIComponent(params.scope_id)}?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<GetScopeResponse>(path, { method: 'GET' });
   }
 
   // ---------------------------------------------------------------------------
-  // Collections API (Mastra)
+  // Scope API (Mastra)
   // ---------------------------------------------------------------------------
 
   /**
-   * Create a collection. A backfill job runs asynchronously to populate it.
+   * Create a scope. A backfill job runs asynchronously to populate it.
    * If spec.allowed_source_types is omitted, it defaults to ['all'].
-   * Uses the Worker so the collections list cache is invalidated after create.
+   * Uses the Worker so the scopes list cache is invalidated after create.
    */
-  async createCollection(params: {
+  async createScope(params: {
     tenant_user_id: string;
-    spec: CollectionSpec;
+    spec: ScopeSpec;
     created_by: string;
     description?: string;
-  }): Promise<CreateCollectionResponse> {
+  }): Promise<CreateScopeResponse> {
     const spec = {
       ...params.spec,
       allowed_source_types: params.spec.allowed_source_types ?? ['all'],
     };
-    const body: CreateCollectionRequest = {
+    const body: CreateScopeRequest = {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
       spec,
       created_by: params.created_by,
       description: params.description,
     };
-    return this.workerFetch<CreateCollectionResponse>('/v1/collections', {
+    return this.workerFetch<CreateScopeResponse>('/v1/scopes', {
       method: 'POST',
       json: body,
     });
   }
 
   /**
-   * List episodes with pagination and sorting.
-   * sort_by: created_at | ts | eventDate; order: asc | desc.
+   * Update a scope. Only provided fields are updated.
+   * If include_query, exclude_query, match_mode, time_range, or allowed_source_types change,
+   * a backfill job runs to recompute membership (response includes backfill_job_id).
+   * Otherwise only DB and Neo4j metadata are updated.
    */
-  async listEpisodes(params: {
+  async updateScope(params: {
     tenant_user_id: string;
-    limit?: number;
-    offset?: number;
-    sort_by?: 'created_at' | 'ts' | 'eventDate';
-    order?: 'asc' | 'desc';
-  }): Promise<ListEpisodesResponse> {
-    const limit = params.limit ?? 20;
-    const offset = params.offset ?? 0;
-    const sort_by = params.sort_by ?? 'created_at';
-    const order = params.order ?? 'desc';
-    const path = `/v1/episodes?${new URLSearchParams({
+    scope_id: string;
+    name?: string;
+    description?: string | null;
+    include_query?: string;
+    exclude_query?: string | null;
+    match_mode?: 'strict' | 'broad';
+    time_range?: { start?: string; end?: string };
+    allowed_source_types?: string[] | 'all';
+  }): Promise<UpdateScopeResponse> {
+    const { scope_id, tenant_user_id, ...patch } = params;
+    const body: Record<string, unknown> = {};
+    if (patch.name !== undefined) body.name = patch.name;
+    if (patch.description !== undefined) body.description = patch.description;
+    if (patch.include_query !== undefined) body.include_query = patch.include_query;
+    if (patch.exclude_query !== undefined) body.exclude_query = patch.exclude_query;
+    if (patch.match_mode !== undefined) body.match_mode = patch.match_mode;
+    if (patch.time_range !== undefined) body.time_range = patch.time_range;
+    if (patch.allowed_source_types !== undefined) body.allowed_source_types = patch.allowed_source_types;
+
+    const path = `/v1/scopes/${encodeURIComponent(scope_id)}?${new URLSearchParams({
       app_id: this.appId,
-      tenant_user_id: params.tenant_user_id,
-      limit: String(limit),
-      offset: String(offset),
-      sort_by,
-      order,
+      tenant_user_id,
     }).toString()}`;
-    return this.workerFetch<ListEpisodesResponse>(path, { method: 'GET' });
+    return this.workerFetch<UpdateScopeResponse>(path, {
+      method: 'PATCH',
+      json: body,
+    });
   }
 
   /**
-   * Soft-delete a collection. Invalidates the collections list cache for that user.
+   * Soft-delete a scope. Invalidates the scopes list cache for that user.
    */
-  async deleteCollection(params: {
+  async deleteScope(params: {
     tenant_user_id: string;
-    collection_id: string;
+    scope_id: string;
   }): Promise<{ deleted: boolean }> {
-    const path = `/v1/collections/${encodeURIComponent(params.collection_id)}?${new URLSearchParams({
+    const path = `/v1/scopes/${encodeURIComponent(params.scope_id)}?${new URLSearchParams({
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
     }).toString()}`;
     return this.workerFetch<{ deleted: boolean }>(path, { method: 'DELETE' });
-  }
-
-  /**
-   * Refresh collection membership for the given episodes. Runs asynchronously.
-   */
-  async refreshCollections(params: {
-    tenant_user_id: string;
-    episode_ids: string[];
-    mode?: 'new_episodes_only';
-  }): Promise<RefreshCollectionsResponse> {
-    const body: RefreshCollectionsRequest = {
-      app_id: this.appId,
-      tenant_user_id: params.tenant_user_id,
-      episode_ids: params.episode_ids,
-      mode: params.mode ?? 'new_episodes_only',
-    };
-    return this.mastraFetch<RefreshCollectionsResponse>('/v1/collections/refresh', {
-      method: 'POST',
-      json: body,
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -583,6 +582,7 @@ export class KronosClient {
     tenant_user_id: string;
     webhook_url: string;
     webhook_secret: string;
+    title?: string | null;
     action_description?: string;
     skill_id?: string;
     skill_version_id?: string;
@@ -599,6 +599,7 @@ export class KronosClient {
       tenant_user_id: params.tenant_user_id,
       webhook_url: params.webhook_url,
       webhook_secret: params.webhook_secret,
+      title: params.title,
       action_description: params.action_description,
       skill_id: params.skill_id,
       skill_version_id: params.skill_version_id,
@@ -646,6 +647,7 @@ export class KronosClient {
     tenant_user_id: string;
     trigger_id: string;
     webhook_url?: string;
+    title?: string | null;
     trigger_type?: UpdateTriggerRequest['trigger_type'];
     trigger_spec?: UpdateTriggerRequest['trigger_spec'];
     next_run_at?: UpdateTriggerRequest['next_run_at'];
@@ -660,6 +662,7 @@ export class KronosClient {
       app_id: this.appId,
       tenant_user_id: params.tenant_user_id,
       webhook_url: params.webhook_url,
+      title: params.title,
       trigger_type: params.trigger_type,
       trigger_spec: params.trigger_spec,
       next_run_at: params.next_run_at,
@@ -693,6 +696,37 @@ export class KronosClient {
       `/v1/triggers/${encodeURIComponent(params.trigger_id)}?${query.toString()}`,
       { method: 'DELETE' }
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Frontend Tokens (Server-side only)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Issue a short-lived, user-scoped frontend token.
+   * The browser can use this token directly against the Kronos worker for
+   * allowed operations (e.g. trigger CRUD) without needing the app API key.
+   *
+   * This method must be called from a trusted server environment.
+   */
+  async createFrontendToken(params: {
+    tenantUserId: string;
+    ttlSeconds?: number;
+    ops?: string[];
+  }): Promise<CreateFrontendTokenResponse> {
+    const res = await this.workerFetch<{ token: string; expires_at: string }>(
+      '/v1/frontend-tokens',
+      {
+        method: 'POST',
+        json: {
+          app_id: this.appId,
+          tenant_user_id: params.tenantUserId,
+          ttl_seconds: params.ttlSeconds,
+          ops: params.ops,
+        },
+      },
+    );
+    return { token: res.token, expiresAt: res.expires_at };
   }
 
   // ---------------------------------------------------------------------------

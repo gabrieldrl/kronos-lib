@@ -10,10 +10,15 @@ export type IngestStatus =
   | 'complete'
   | 'failed';
 
+export type IngestPriorityBand = 'low' | 'medium' | 'high';
+export type IngestMemoryDisposition = 'requested' | 'skipped_by_request';
+
 export interface IngestRequest {
   app_id: string;
   tenant_user_id: string;
   source_type: string;
+  priority?: IngestPriorityBand;
+  addToMemory?: boolean;
   content: {
     type: 'text';
     text: string;
@@ -29,6 +34,10 @@ export interface IngestStatusResponse {
   ingest_id: string;
   tenant_user_id: string;
   status: IngestStatus;
+  memory: {
+    requested: boolean;
+    disposition: IngestMemoryDisposition;
+  };
   progress: {
     chunks_total: number;
     chunks_embedded: number;
@@ -48,8 +57,8 @@ export interface IngestStatusResponse {
 export interface CreateMCPServerRequest {
   app_id: string;
   tenant_user_id: string;
-  /** Omit or pass [] for "all collections" (search whole memory). */
-  collection_ids?: string[] | null;
+  /** Omit or pass [] for all-memory access. */
+  scope_ids?: string[] | null;
   name: string;
   description?: string;
   options?: {
@@ -73,7 +82,7 @@ export interface CreateMCPServerResponse {
   status: MCPServerStatus;
   name: string;
   description: string | null;
-  collection_ids: string[];
+  scope_ids: string[];
   tool_capabilities: MCPServerToolCapabilities;
 }
 
@@ -81,7 +90,7 @@ export interface MCPServerDetails {
   mcp_server_id: string;
   app_id: string;
   tenant_user_id: string;
-  collection_ids: string[];
+  scope_ids: string[];
   status: MCPServerStatus;
   name: string;
   description: string | null;
@@ -129,94 +138,62 @@ export interface RotateMCPServerTokenResponse {
 // =============================================================================
 
 export interface MemoryStatsResponse {
-  episode_count: number;
-  chunk_count: number;
+  claim_count: number;
+  observation_count: number;
+  artifact_count: number;
+  scope_count: number;
+}
+
+export interface ScratchsheetResponse {
+  scratchsheet: string | null;
+  updated_at: string | null;
 }
 
 // =============================================================================
-// Collections list API
+// Scope list API
 // =============================================================================
 
-export interface CollectionSummary {
-  collection_id: string;
+export interface ScopeSummary {
+  scope_id: string;
   name: string;
-  episode_count: number;
+  claim_count: number;
 }
 
-export interface ListCollectionsResponse {
-  collections: CollectionSummary[];
+export interface ScopeDetail {
+  scope_id: string;
+  name: string;
+  claim_count: number;
+  mcp_server_ids: string[];
+  include_query: string;
+  exclude_query: string | null;
+  match_mode: 'strict' | 'broad';
+  allowed_source_types: string[] | null;
+  time_start: string | null;
+  time_end: string | null;
+  description: string | null;
+  created_by: string | null;
+  last_refreshed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListScopesResponse {
+  scopes: ScopeDetail[];
   count: number;
 }
 
-// =============================================================================
-// Episodes list API (pagination, sort)
-// =============================================================================
-
-export type EpisodeSortBy = 'created_at' | 'ts' | 'eventDate';
-export type EpisodeOrder = 'asc' | 'desc';
-
-export interface EpisodeListItem {
-  episode_id: string;
-  overview: string;
-  episode_type: string;
-  ts: string | null;
-  source_type: string | null;
-  created_at: number | null;
-  event_date: string | null;
-}
-
-export interface ListEpisodesResponse {
-  episodes: EpisodeListItem[];
-  next_offset: number | null;
+export interface GetScopeResponse {
+  scope: ScopeDetail;
 }
 
 // =============================================================================
-// Query API
+// Scope API
 // =============================================================================
 
-export interface QueryRequest {
-  query: string;
-  app_id: string;
-  tenant_user_id: string;
-  collection_ids: string[];
-}
-
-export interface EpisodeResult {
-  episode_type: string;
-  overview: string;
-  ts: string | null;
-  confidence: number;
-  semantic_score: number;
-}
-
-export interface EntityResult {
-  entity_type: string;
-  name: string;
-}
-
-export interface AttributeResult {
-  kind: string;
-  value_raw: string;
-  owner_type: string;
-  owner_id: string;
-}
-
-export interface QueryResponse {
-  episodes: EpisodeResult[];
-  entities: EntityResult[];
-  attributes: AttributeResult[];
-  direct_answer?: string;
-}
-
-// =============================================================================
-// Collections API
-// =============================================================================
-
-export interface CollectionSpec {
+export interface ScopeSpec {
   name: string;
   include_query: string;
   exclude_query?: string;
-  scope?: 'all' | 'episode';
   match_mode?: 'strict' | 'broad';
   time_range?: {
     start?: string;
@@ -225,29 +202,38 @@ export interface CollectionSpec {
   allowed_source_types?: string[] | 'all';
 }
 
-export interface CreateCollectionRequest {
+export interface CreateScopeRequest {
   app_id: string;
   tenant_user_id: string;
-  spec: CollectionSpec;
+  spec: ScopeSpec;
   created_by: string;
   description?: string;
 }
 
-export interface CreateCollectionResponse {
-  collection_id: string;
+export interface CreateScopeResponse {
+  scope_id: string;
   backfill_job_id: string;
+  mcp_server_id?: string | null;
+  mcp_server_error?: string | null;
 }
 
-export interface RefreshCollectionsRequest {
-  app_id: string;
-  tenant_user_id: string;
-  episode_ids: string[];
-  mode?: 'new_episodes_only';
+export interface UpdateScopePatch {
+  name?: string;
+  description?: string | null;
+  include_query?: string;
+  exclude_query?: string | null;
+  match_mode?: 'strict' | 'broad';
+  time_range?: { start?: string; end?: string };
+  allowed_source_types?: string[] | 'all';
 }
 
-export interface RefreshCollectionsResponse {
-  accepted: boolean;
+export interface UpdateScopeResponse {
+  scope_id: string;
+  updated: boolean;
+  backfill_job_id?: string;
 }
+
+
 
 // =============================================================================
 // Triggers API
@@ -273,6 +259,8 @@ export interface TriggerRecord {
   trigger_type: TriggerType;
   trigger_spec: Record<string, unknown>;
   webhook_url: string;
+  /** User-facing name for the automation. */
+  title?: string | null;
   action_description?: string | null;
   skill_id?: string | null;
   skill_version_id?: string | null;
@@ -290,6 +278,8 @@ export interface CreateTriggerRequest {
   tenant_user_id: string;
   webhook_url: string;
   webhook_secret: string;
+  /** User-facing name for the automation (required for manual/NL triggers). */
+  title?: string | null;
   action_description?: string;
   skill_id?: string;
   skill_version_id?: string;
@@ -316,6 +306,7 @@ export interface UpdateTriggerRequest {
   app_id: string;
   tenant_user_id: string;
   webhook_url?: string;
+  title?: string | null;
   trigger_type?: TriggerType;
   trigger_spec?: Record<string, unknown>;
   next_run_at?: string | null;
@@ -462,6 +453,21 @@ export interface ContextGraphReadResponse {
   skill_id: string | null;
   path: string;
   content: string | null;
+}
+
+// =============================================================================
+// Frontend tokens
+// =============================================================================
+
+export interface CreateFrontendTokenRequest {
+  tenantUserId: string;
+  ttlSeconds?: number;
+  ops?: string[];
+}
+
+export interface CreateFrontendTokenResponse {
+  token: string;
+  expiresAt: string;
 }
 
 // =============================================================================

@@ -85,7 +85,7 @@ await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 
 ### Ingest (Worker)
 
-- **`ingest(params)`** – Submit a document. Requires `source_type` and `content: { type: 'text', text }`. Optional: `metadata`, `idempotencyKey`. If `idempotencyKey` is omitted, one is generated. Returns `{ ingest_id }`.
+- **`ingest(params)`** – Submit a document. Requires `source_type` and `content: { type: 'text', text }`. Optional: `metadata`, `addToMemory`, `idempotencyKey`. `addToMemory` defaults to `true`; set it to `false` to run ingest-trigger workflows without chunking or adding the content to memory. If `idempotencyKey` is omitted, one is generated. Returns `{ ingest_id }`.
 - **`getIngestStatus(ingestId)`** – Get status and progress of an ingest.
 
 ### MCP Servers (Worker)
@@ -134,6 +134,57 @@ try {
   throw e;
 }
 ```
+
+## React integration (optional)
+
+If you're building a React or Next.js app, you can use the optional React hook
+exported from the `kronos-lib/react` subpath.
+
+### `useKronos` (triggers)
+
+For now, `useKronos` focuses on trigger operations (more domains can be added over time):
+
+```tsx
+import { useKronos, type KronosTriggerOps } from 'kronos-lib/react';
+
+const ops: KronosTriggerOps = {
+  async listTriggers() {
+    // Example: call your own app route that proxies to Kronos
+    const response = await fetch('/api/mercury/triggers');
+    const body = await response.json();
+    return {
+      triggers: body.triggers ?? [],
+      count: body.count ?? (body.triggers ?? []).length,
+    };
+  },
+  async createNlTrigger({ nl, actionDescription }) {
+    const response = await fetch('/api/mercury/triggers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'nl_webhook', nl, actionDescription }),
+    });
+    const body = await response.json();
+    return { triggerId: body.trigger_id ?? null };
+  },
+};
+
+function Automations() {
+  const {
+    triggers,
+    triggersLoading,
+    triggersError,
+    refreshTriggers,
+    createNlTrigger,
+    createLoading,
+    createError,
+  } = useKronos({ ops, tenantUserId: 'current-user' });
+
+  // ...render UI...
+}
+```
+
+This pattern lets you keep API keys and webhook secrets on the server (behind your own API routes),
+while still getting a clean React hook surface for reading and creating triggers.
 
 ## Types
 

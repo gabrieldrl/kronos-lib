@@ -15,7 +15,7 @@ console.log('[kronos-lib build] Using service URLs:', {
 });
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: ['src/index.ts', 'src/react/index.ts'],
   format: ['cjs', 'esm'],
   dts: true,
   splitting: false,
