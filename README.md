@@ -83,7 +83,7 @@ await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 
 ### Local development
 
-Set `KRONOS_WORKER_URL` and `KRONOS_MASTRA_URL` in your app's `.env` for local dev (e.g. `http://localhost:8787`, `http://localhost:4001`). Pass these when creating the client via your app's shared config helper, or the client will read them from `process.env`. Omit in production to use production defaults. For the frontend (KronosProvider), use `NEXT_PUBLIC_KRONOS_WORKER_URL` (mercury-nextjs already defaults to localhost).
+Set `KRONOS_WORKER_URL` and `KRONOS_MASTRA_URL` (**kronos/mastra**, e.g. `http://localhost:8787`, `http://localhost:4111`) in your app's `.env` for local dev. Pass these when creating the client via your app's shared config helper, or the client will read them from `process.env`. Omit in production to use production defaults. For the frontend (KronosProvider), use `NEXT_PUBLIC_KRONOS_WORKER_URL` (mercury-nextjs already defaults to localhost). Mercury-mastra uses `NEXT_PUBLIC_MERCURY_MASTRA_URL` in mercury-nextjs, not `KRONOS_MASTRA_URL`.
 
 ## API Overview
 
@@ -161,16 +161,27 @@ const ops: KronosTriggerOps = {
       count: body.count ?? (body.triggers ?? []).length,
     };
   },
-  async createNlTrigger({ nl, actionDescription }) {
-    const response = await fetch('/api/mercury/triggers', {
+  async createNlTrigger(params) {
+    // Your app must supply webhookUrl / webhookSecret (e.g. env via a route you implement).
+    const res = await fetch('/api/your-server/create-nl-trigger', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: 'nl_webhook', nl, actionDescription }),
+      body: JSON.stringify(params),
     });
-    const body = await response.json();
+    const body = await res.json();
     return { triggerId: body.trigger_id ?? null };
   },
 };
+```
+
+With **`KronosProvider`**, call `createNlTrigger({ title, nl, actionDescription, webhookUrl, webhookSecret })` the same way — the library does not read env; you pass strings from your app.
+
+```tsx
+// Example: load URL/secret (your route), then create
+const { webhookUrl, webhookSecret } = await fetch('/api/trigger-webhook-config').then((r) =>
+  r.json(),
+);
+await createNlTrigger({ title, nl, actionDescription, webhookUrl, webhookSecret });
 
 function Automations() {
   const {
@@ -197,7 +208,7 @@ All request/response types are exported:
 - `IngestRequest`, `IngestResponse`, `IngestStatusResponse`
 - `CreateMCPServerRequest`, `CreateMCPServerResponse`, `MCPServerDetails`, `ListMCPServersResponse`, `GetMCPServerResponse`, `ConnectMCPServerRequest`, `ConnectMCPServerResponse`
 - `RotateMCPServerTokenRequest`, `RotateMCPServerTokenResponse`
-- `QueryRequest`, `QueryResponse`, `EpisodeResult`, `EntityResult`, `AttributeResult`
+- `QueryRequest`, `QueryResponse` (and related query types as exported from the package)
 - `CollectionSpec`, `CreateCollectionRequest`, `CreateCollectionResponse`
 - `RefreshCollectionsRequest`, `RefreshCollectionsResponse`
 - `KronosClientConfig`

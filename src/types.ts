@@ -104,7 +104,11 @@ export interface ListMCPServersResponse {
   count: number;
 }
 
-export interface GetMCPServerResponse extends MCPServerDetails {}
+export interface GetMCPServerResponse extends MCPServerDetails {
+  url: string;
+  access_token: string | null;
+  expires_at: string | null;
+}
 
 export interface ConnectMCPServerRequest {
   app_id: string;
@@ -164,6 +168,20 @@ export interface CostBreakdownResponse {
   tenant_user_id: string | null;
   days: number;
   points: CostBreakdownPoint[];
+}
+
+/** Averages per memory ingest (grouped by ingest_run_id on ai_stage_runs). */
+export interface CostUsageIngestAveragesResponse {
+  app_id: string;
+  tenant_user_id: string | null;
+  /** Rolling window length when filtered; null for all-time (days=0 or all). */
+  days: number | null;
+  ingest_run_count: number;
+  avg_cost_usd_per_ingest_run: number;
+  avg_input_tokens_per_ingest_run: number;
+  avg_output_tokens_per_ingest_run: number;
+  avg_total_tokens_per_ingest_run: number;
+  avg_stage_runs_per_ingest: number;
 }
 
 export interface BillingUsageWebhookEventData {
@@ -299,6 +317,12 @@ export interface UpdateScopeResponse {
   backfill_job_id?: string;
 }
 
+export interface RefreshScopeResponse {
+  accepted: boolean;
+  scope_id: string;
+  backfill_job_id: string;
+}
+
 
 
 // =============================================================================
@@ -317,6 +341,27 @@ export type OnTriggered =
       run: 'freeform';
       freeform: string;
     };
+
+export interface TriggerExecutionCounts {
+  total_runs: number;
+  successful_runs: number;
+  failed_runs: number;
+  running_runs: number;
+}
+
+export interface TriggerExecutionRecord {
+  execution_id: string;
+  trigger_id: string | null;
+  app_id: string;
+  tenant_user_id: string;
+  status: 'running' | 'completed' | 'failed' | string;
+  input_context?: Record<string, unknown> | null;
+  webhook_response?: Record<string, unknown> | null;
+  error_message?: string | null;
+  error_stack?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+}
 
 export interface TriggerRecord {
   trigger_id: string;
@@ -337,6 +382,12 @@ export interface TriggerRecord {
   metadata?: Record<string, unknown> | null;
   created_at?: string | null;
   updated_at?: string | null;
+  execution_counts?: TriggerExecutionCounts | null;
+}
+
+export interface TriggerDetailsRecord extends TriggerRecord {
+  execution_counts: TriggerExecutionCounts;
+  recent_executions: TriggerExecutionRecord[];
 }
 
 export interface CreateTriggerRequest {
@@ -366,6 +417,13 @@ export interface CreateTriggerResponse {
 
 export interface ListTriggersResponse {
   triggers: TriggerRecord[];
+}
+
+export interface ListTriggerExecutionsResponse {
+  executions: TriggerExecutionRecord[];
+  count: number;
+  limit: number;
+  offset: number;
 }
 
 export interface UpdateTriggerRequest {
@@ -551,8 +609,8 @@ export interface KronosClientConfig {
    */
   workerUrl?: string;
   /**
-   * Override Mastra URL (e.g. for local dev: http://localhost:4001 for mercury-mastra, http://localhost:4111 for kronos/mastra).
-   * Defaults to KRONOS_MASTRA_URL env or https://mastra.kronos.ai.
+   * **Kronos/mastra** base URL (e.g. local http://localhost:4111). Not mercury-mastra (:4001).
+   * Defaults to `KRONOS_MASTRA_URL` env or https://mastra.kronos.ai.
    */
   mastraUrl?: string;
 }

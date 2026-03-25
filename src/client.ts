@@ -14,6 +14,7 @@ import type {
   MemoryStatsResponse,
   CostSummaryResponse,
   CostBreakdownResponse,
+  CostUsageIngestAveragesResponse,
   GetBillingUsageWebhookResponse,
   ConfigureBillingUsageWebhookResponse,
   DeleteBillingUsageWebhookResponse,
@@ -22,16 +23,18 @@ import type {
   GetScopeResponse,
   CreateScopeRequest,
   CreateScopeResponse,
+  RefreshScopeResponse,
   UpdateScopeResponse,
   CreateTriggerRequest,
   CreateTriggerResponse,
   CreateFrontendTokenResponse,
   ListTriggersResponse,
+  ListTriggerExecutionsResponse,
   ScopeSpec,
   UpdateTriggerRequest,
   UpdateTriggerResponse,
   DeleteTriggerResponse,
-  TriggerRecord,
+  TriggerDetailsRecord,
   SkillManageParams,
   SkillManageResponse,
   ContextGraphSummaryResponse,
@@ -446,6 +449,37 @@ export class KronosClient {
   }
 
   /**
+   * Average cost and token totals per ingest run (rows in ai_stage_runs with the same ingest_run_id).
+   * Scope: app_id from the client; optional tenant_user_id for a single user, or omit for app-wide (API key only).
+   * @param params.days Rolling window in days (default 30). Use 0 or pass allTime: true for all-time averages.
+   */
+  async getCostUsageIngestAverages(
+    params: {
+      tenant_user_id?: string;
+      days?: number;
+      /** When true, ignore days and use all history. */
+      allTime?: boolean;
+    } = {},
+  ): Promise<CostUsageIngestAveragesResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+    });
+    if (params.tenant_user_id) {
+      query.set('tenant_user_id', params.tenant_user_id);
+    }
+    if (params.allTime) {
+      query.set('days', 'all');
+    } else if (typeof params.days === 'number' && Number.isFinite(params.days)) {
+      query.set('days', String(Math.trunc(params.days)));
+    }
+
+    return this.workerFetch<CostUsageIngestAveragesResponse>(
+      `/v1/costs/usage/ingest-averages?${query.toString()}`,
+      { method: 'GET' },
+    );
+  }
+
+  /**
    * Get the app-level billing usage webhook configuration.
    */
   async getBillingUsageWebhook(): Promise<GetBillingUsageWebhookResponse> {
@@ -688,6 +722,24 @@ export class KronosClient {
   }
 
   /**
+   * Manually trigger a full backfill refresh for one scope.
+   * This recomputes scope membership asynchronously and returns a backfill job id.
+   */
+  async refreshScope(params: {
+    tenant_user_id: string;
+    scope_id: string;
+  }): Promise<RefreshScopeResponse> {
+    const path = `/v1/scopes/${encodeURIComponent(params.scope_id)}/refresh?${new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    }).toString()}`;
+    return this.workerFetch<RefreshScopeResponse>(path, {
+      method: 'POST',
+      json: {},
+    });
+  }
+
+  /**
    * Soft-delete a scope. Invalidates the scopes list cache for that user.
    */
   async deleteScope(params: {
@@ -806,20 +858,47 @@ export class KronosClient {
 
   /**
    * Get details for a specific trigger.
-   * Uses listTriggers and filters by trigger_id.
    */
   async getTriggerDetails(params: {
     tenant_user_id: string;
     trigger_id: string;
-  }): Promise<TriggerRecord> {
-    const response = await this.listTriggers({ tenant_user_id: params.tenant_user_id });
-    const trigger = response.triggers.find((t) => t.trigger_id === params.trigger_id);
+  }): Promise<TriggerDetailsRecord> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    });
 
-    if (!trigger) {
-      throw new KronosNotFoundError(`Trigger not found: ${params.trigger_id}`);
+    return this.workerFetch<TriggerDetailsRecord>(
+      `/v1/triggers/${encodeURIComponent(params.trigger_id)}?${query.toString()}`,
+      { method: 'GET' },
+    );
+  }
+
+  /**
+   * List executions for a specific trigger.
+   */
+  async listTriggerExecutions(params: {
+    tenant_user_id: string;
+    trigger_id: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ListTriggerExecutionsResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+      tenant_user_id: params.tenant_user_id,
+    });
+
+    if (typeof params.limit === 'number') {
+      query.set('limit', String(params.limit));
+    }
+    if (typeof params.offset === 'number') {
+      query.set('offset', String(params.offset));
     }
 
-    return trigger;
+    return this.workerFetch<ListTriggerExecutionsResponse>(
+      `/v1/triggers/${encodeURIComponent(params.trigger_id)}/executions?${query.toString()}`,
+      { method: 'GET' },
+    );
   }
 
   /**

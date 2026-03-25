@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   TriggerRecord,
+  TriggerDetailsRecord,
   ListTriggersResponse,
+  ListTriggerExecutionsResponse,
   UpdateTriggerResponse,
   DeleteTriggerResponse,
   MemoryStatsResponse,
   CostSummaryResponse,
   CostBreakdownResponse,
+  CostUsageIngestAveragesResponse,
   GetMCPServerResponse,
   ConnectMCPServerResponse,
   ScopeDetail,
   ListScopesResponse,
   CreateScopeResponse,
+  RefreshScopeResponse,
   UpdateScopeResponse,
   SkillSummaryRecord,
   SkillManageResponse,
@@ -40,7 +44,21 @@ export interface KronosTriggerOps {
     title: string;
     nl: string;
     actionDescription: string;
+    webhookUrl: string;
+    webhookSecret: string;
   }): Promise<{ triggerId: string | null }>;
+
+  getTriggerDetails?(params: {
+    tenantUserId: string;
+    triggerId: string;
+  }): Promise<TriggerDetailsRecord>;
+
+  listTriggerExecutions?(params: {
+    tenantUserId: string;
+    triggerId: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<ListTriggerExecutionsResponse>;
 }
 
 export interface UseKronosLegacyArgs {
@@ -58,11 +76,20 @@ export interface UseKronosResult {
   triggersLoading: boolean;
   triggersError: string | null;
   refreshTriggers: () => Promise<void>;
+  getTriggerDetails: (params: { triggerId: string }) => Promise<TriggerDetailsRecord>;
+  listTriggerExecutions: (params: {
+    triggerId: string;
+    limit?: number;
+    offset?: number;
+  }) => Promise<ListTriggerExecutionsResponse>;
 
   createNlTrigger: (params: {
     title: string;
     nl: string;
     actionDescription: string;
+    /** Where Kronos delivers trigger events (your app’s choice; often from server env). */
+    webhookUrl: string;
+    webhookSecret: string;
   }) => Promise<{ triggerId: string | null }>;
   createLoading: boolean;
   createError: string | null;
@@ -73,6 +100,7 @@ export interface UseKronosResult {
     actionDescription?: string;
     triggerSpec?: Record<string, unknown>;
     status?: string;
+    metadata?: Record<string, unknown>;
   }) => Promise<UpdateTriggerResponse>;
   updateLoading: boolean;
   updateError: string | null;
@@ -95,6 +123,15 @@ export interface UseKronosResult {
   costBreakdownLoading: boolean;
   costBreakdownError: string | null;
   refreshCostBreakdown: (days?: number) => Promise<void>;
+
+  costUsageIngestAverages: CostUsageIngestAveragesResponse | null;
+  costUsageIngestAveragesLoading: boolean;
+  costUsageIngestAveragesError: string | null;
+  /** @param options.days rolling window (default 30). @param options.allTime ignore days and use full history. */
+  refreshCostUsageIngestAverages: (options?: {
+    days?: number;
+    allTime?: boolean;
+  }) => Promise<void>;
 
   // -- Scopes --
   scopes: ScopeDetail[] | null;
@@ -129,6 +166,10 @@ export interface UseKronosResult {
   }) => Promise<UpdateScopeResponse>;
   updateScopeLoading: boolean;
   updateScopeError: string | null;
+
+  refreshScope: (params: { scopeId: string }) => Promise<RefreshScopeResponse>;
+  refreshScopeLoading: boolean;
+  refreshScopeError: string | null;
 
   deleteScope: (params: { scopeId: string }) => Promise<{ deleted: boolean }>;
   deleteScopeLoading: boolean;
@@ -273,9 +314,13 @@ function parseContextGraphProcedures(
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Basename may use hyphens, underscores, or digits (L4 often uses snake_case slugs). */
+const CONTEXT_GRAPH_PROCEDURE_PATH =
+  /^procedures\/[a-zA-Z0-9][a-zA-Z0-9_.-]*\.md$/;
+
 function assertReadableContextGraphPath(path: string): void {
   if (path === 'SKILL.md') return;
-  if (/^procedures\/[a-z0-9-]+\.md$/.test(path)) return;
+  if (CONTEXT_GRAPH_PROCEDURE_PATH.test(path)) return;
   throw new Error('Only SKILL.md or procedures/*.md paths are allowed');
 }
 
@@ -315,6 +360,12 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
   const [costBreakdown, setCostBreakdown] = useState<CostBreakdownResponse | null>(null);
   const [costBreakdownLoading, setCostBreakdownLoading] = useState(false);
   const [costBreakdownError, setCostBreakdownError] = useState<string | null>(null);
+  const [costUsageIngestAverages, setCostUsageIngestAverages] =
+    useState<CostUsageIngestAveragesResponse | null>(null);
+  const [costUsageIngestAveragesLoading, setCostUsageIngestAveragesLoading] =
+    useState(false);
+  const [costUsageIngestAveragesError, setCostUsageIngestAveragesError] =
+    useState<string | null>(null);
 
   // --- Scopes state ---
   const [scopes, setScopes] = useState<ScopeDetail[] | null>(null);
@@ -326,6 +377,9 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
 
   const [updateScopeLoading, setUpdateScopeLoading] = useState(false);
   const [updateScopeError, setUpdateScopeError] = useState<string | null>(null);
+
+  const [refreshScopeLoading, setRefreshScopeLoading] = useState(false);
+  const [refreshScopeError, setRefreshScopeError] = useState<string | null>(null);
 
   const [deleteScopeLoading, setDeleteScopeLoading] = useState(false);
   const [deleteScopeError, setDeleteScopeError] = useState<string | null>(null);
@@ -388,8 +442,85 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     await loadTriggers();
   }, [loadTriggers]);
 
+  const getTriggerDetails = useCallback(
+    async (params: { triggerId: string }) => {
+      if (isProvider && ctx?.token) {
+        return directFetch<TriggerDetailsRecord>(
+          ctx.baseUrl,
+          ctx.token,
+          `/v1/triggers/${encodeURIComponent(params.triggerId)}`,
+        );
+      }
+
+      if (legacyArgs?.ops.getTriggerDetails) {
+        return legacyArgs.ops.getTriggerDetails({
+          tenantUserId: legacyArgs.tenantUserId,
+          triggerId: params.triggerId,
+        });
+      }
+
+      throw new Error('getTriggerDetails requires KronosProvider or ops.getTriggerDetails');
+    },
+    [
+      isProvider,
+      ctx?.baseUrl,
+      ctx?.token,
+      legacyArgs?.ops,
+      legacyArgs?.ops.getTriggerDetails,
+      legacyArgs?.tenantUserId,
+    ],
+  );
+
+  const listTriggerExecutions = useCallback(
+    async (params: { triggerId: string; limit?: number; offset?: number }) => {
+      if (isProvider && ctx?.token) {
+        const query = new URLSearchParams();
+        if (typeof params.limit === 'number') {
+          query.set('limit', String(params.limit));
+        }
+        if (typeof params.offset === 'number') {
+          query.set('offset', String(params.offset));
+        }
+
+        const suffix = query.toString().length > 0 ? `?${query.toString()}` : '';
+        return directFetch<ListTriggerExecutionsResponse>(
+          ctx.baseUrl,
+          ctx.token,
+          `/v1/triggers/${encodeURIComponent(params.triggerId)}/executions${suffix}`,
+        );
+      }
+
+      if (legacyArgs?.ops.listTriggerExecutions) {
+        return legacyArgs.ops.listTriggerExecutions({
+          tenantUserId: legacyArgs.tenantUserId,
+          triggerId: params.triggerId,
+          limit: params.limit,
+          offset: params.offset,
+        });
+      }
+
+      throw new Error(
+        'listTriggerExecutions requires KronosProvider or ops.listTriggerExecutions',
+      );
+    },
+    [
+      isProvider,
+      ctx?.baseUrl,
+      ctx?.token,
+      legacyArgs?.ops,
+      legacyArgs?.ops.listTriggerExecutions,
+      legacyArgs?.tenantUserId,
+    ],
+  );
+
   const createNlTrigger = useCallback(
-    async (params: { title: string; nl: string; actionDescription: string }) => {
+    async (params: {
+      title: string;
+      nl: string;
+      actionDescription: string;
+      webhookUrl: string;
+      webhookSecret: string;
+    }) => {
       setCreateLoading(true);
       setCreateError(null);
       try {
@@ -407,8 +538,8 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
                 trigger_spec: { nl: params.nl },
                 title: params.title.trim(),
                 action_description: params.actionDescription,
-                webhook_url: ctx.baseUrl + '/v1/triggers/execute',
-                webhook_secret: 'frontend-managed',
+                webhook_url: params.webhookUrl.trim(),
+                webhook_secret: params.webhookSecret,
               },
             },
           );
@@ -419,6 +550,8 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
             title: params.title,
             nl: params.nl,
             actionDescription: params.actionDescription,
+            webhookUrl: params.webhookUrl,
+            webhookSecret: params.webhookSecret,
           });
           triggerId = res.triggerId;
         } else {
@@ -446,6 +579,7 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       actionDescription?: string;
       triggerSpec?: Record<string, unknown>;
       status?: string;
+      metadata?: Record<string, unknown>;
     }) => {
       setUpdateLoading(true);
       setUpdateError(null);
@@ -466,6 +600,9 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
         }
         if (params.status !== undefined) {
           body.status = params.status;
+        }
+        if (params.metadata !== undefined) {
+          body.metadata = params.metadata;
         }
 
         const res = await directFetch<UpdateTriggerResponse>(
@@ -602,6 +739,47 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
   const refreshCostBreakdown = useCallback(async (days = 7) => {
     await loadCostBreakdown(days);
   }, [loadCostBreakdown]);
+
+  const loadCostUsageIngestAverages = useCallback(
+    async (options?: { days?: number; allTime?: boolean }) => {
+      if (!isProvider || !ctx?.token) return;
+      setCostUsageIngestAveragesLoading(true);
+      setCostUsageIngestAveragesError(null);
+      try {
+        const query = new URLSearchParams();
+        if (options?.allTime) {
+          query.set('days', 'all');
+        } else if (typeof options?.days === 'number' && Number.isFinite(options.days)) {
+          query.set('days', String(Math.trunc(options.days)));
+        }
+        const qs = query.toString();
+        const path =
+          qs.length > 0
+            ? `/v1/costs/usage/ingest-averages?${qs}`
+            : '/v1/costs/usage/ingest-averages';
+        const res = await directFetch<CostUsageIngestAveragesResponse>(
+          ctx.baseUrl,
+          ctx.token,
+          path,
+        );
+        setCostUsageIngestAverages(res);
+      } catch (error: unknown) {
+        setCostUsageIngestAveragesError(
+          error instanceof Error ? error.message : 'Failed to load ingest usage averages',
+        );
+      } finally {
+        setCostUsageIngestAveragesLoading(false);
+      }
+    },
+    [isProvider, ctx?.baseUrl, ctx?.token],
+  );
+
+  const refreshCostUsageIngestAverages = useCallback(
+    async (options?: { days?: number; allTime?: boolean }) => {
+      await loadCostUsageIngestAverages(options);
+    },
+    [loadCostUsageIngestAverages],
+  );
 
   // =========================================================================
   // Scopes
@@ -747,6 +925,39 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
         throw error;
       } finally {
         setUpdateScopeLoading(false);
+      }
+    },
+    [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
+  );
+
+  const refreshScopeFn = useCallback(
+    async (params: { scopeId: string }) => {
+      setRefreshScopeLoading(true);
+      setRefreshScopeError(null);
+      try {
+        if (!isProvider || !ctx?.token) {
+          throw new Error('refreshScope requires KronosProvider');
+        }
+
+        const res = await directFetch<RefreshScopeResponse>(
+          ctx.baseUrl,
+          ctx.token,
+          `/v1/scopes/${encodeURIComponent(params.scopeId)}/refresh`,
+          {
+            method: 'POST',
+            body: {},
+          },
+        );
+
+        void loadScopes();
+        return res;
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error ? error.message : 'Failed to refresh scope';
+        setRefreshScopeError(message);
+        throw error;
+      } finally {
+        setRefreshScopeLoading(false);
       }
     },
     [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
@@ -1153,6 +1364,8 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     triggersLoading,
     triggersError,
     refreshTriggers,
+    getTriggerDetails,
+    listTriggerExecutions,
 
     createNlTrigger,
     createLoading,
@@ -1180,6 +1393,11 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     costBreakdownError,
     refreshCostBreakdown,
 
+    costUsageIngestAverages,
+    costUsageIngestAveragesLoading,
+    costUsageIngestAveragesError,
+    refreshCostUsageIngestAverages,
+
     scopes,
     scopesLoading,
     scopesError,
@@ -1195,6 +1413,10 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     updateScope: updateScopeFn,
     updateScopeLoading,
     updateScopeError,
+
+    refreshScope: refreshScopeFn,
+    refreshScopeLoading,
+    refreshScopeError,
 
     deleteScope: deleteScopeFn,
     deleteScopeLoading,
