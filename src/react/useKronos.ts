@@ -5,6 +5,8 @@ import type {
   UpdateTriggerResponse,
   DeleteTriggerResponse,
   MemoryStatsResponse,
+  CostSummaryResponse,
+  CostBreakdownResponse,
   GetMCPServerResponse,
   ConnectMCPServerResponse,
   ScopeDetail,
@@ -84,6 +86,15 @@ export interface UseKronosResult {
   memoryStatsLoading: boolean;
   memoryStatsError: string | null;
   refreshMemoryStats: () => Promise<void>;
+
+  costSummary: CostSummaryResponse | null;
+  costSummaryLoading: boolean;
+  costSummaryError: string | null;
+  refreshCostSummary: () => Promise<void>;
+  costBreakdown: CostBreakdownResponse | null;
+  costBreakdownLoading: boolean;
+  costBreakdownError: string | null;
+  refreshCostBreakdown: (days?: number) => Promise<void>;
 
   // -- Scopes --
   scopes: ScopeDetail[] | null;
@@ -296,6 +307,14 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
   const [memoryStats, setMemoryStats] = useState<MemoryStatsResponse | null>(null);
   const [memoryStatsLoading, setMemoryStatsLoading] = useState(false);
   const [memoryStatsError, setMemoryStatsError] = useState<string | null>(null);
+
+  // --- Cost summary state ---
+  const [costSummary, setCostSummary] = useState<CostSummaryResponse | null>(null);
+  const [costSummaryLoading, setCostSummaryLoading] = useState(false);
+  const [costSummaryError, setCostSummaryError] = useState<string | null>(null);
+  const [costBreakdown, setCostBreakdown] = useState<CostBreakdownResponse | null>(null);
+  const [costBreakdownLoading, setCostBreakdownLoading] = useState(false);
+  const [costBreakdownError, setCostBreakdownError] = useState<string | null>(null);
 
   // --- Scopes state ---
   const [scopes, setScopes] = useState<ScopeDetail[] | null>(null);
@@ -530,6 +549,59 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
   const refreshMemoryStats = useCallback(async () => {
     await loadMemoryStats();
   }, [loadMemoryStats]);
+
+  // =========================================================================
+  // Cost summary
+  // =========================================================================
+
+  const loadCostSummary = useCallback(async () => {
+    if (!isProvider || !ctx?.token) return;
+    setCostSummaryLoading(true);
+    setCostSummaryError(null);
+    try {
+      const res = await directFetch<CostSummaryResponse>(
+        ctx.baseUrl,
+        ctx.token,
+        '/v1/costs/summary',
+      );
+      setCostSummary(res);
+    } catch (error: unknown) {
+      setCostSummaryError(
+        error instanceof Error ? error.message : 'Failed to load cost summary',
+      );
+    } finally {
+      setCostSummaryLoading(false);
+    }
+  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+
+  const refreshCostSummary = useCallback(async () => {
+    await loadCostSummary();
+  }, [loadCostSummary]);
+
+  const loadCostBreakdown = useCallback(async (days = 7) => {
+    if (!isProvider || !ctx?.token) return;
+    setCostBreakdownLoading(true);
+    setCostBreakdownError(null);
+    try {
+      const query = new URLSearchParams({ days: String(days) });
+      const res = await directFetch<CostBreakdownResponse>(
+        ctx.baseUrl,
+        ctx.token,
+        `/v1/costs/breakdown?${query.toString()}`,
+      );
+      setCostBreakdown(res);
+    } catch (error: unknown) {
+      setCostBreakdownError(
+        error instanceof Error ? error.message : 'Failed to load cost breakdown',
+      );
+    } finally {
+      setCostBreakdownLoading(false);
+    }
+  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+
+  const refreshCostBreakdown = useCallback(async (days = 7) => {
+    await loadCostBreakdown(days);
+  }, [loadCostBreakdown]);
 
   // =========================================================================
   // Scopes
@@ -1098,6 +1170,15 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     memoryStatsLoading,
     memoryStatsError,
     refreshMemoryStats,
+
+    costSummary,
+    costSummaryLoading,
+    costSummaryError,
+    refreshCostSummary,
+    costBreakdown,
+    costBreakdownLoading,
+    costBreakdownError,
+    refreshCostBreakdown,
 
     scopes,
     scopesLoading,

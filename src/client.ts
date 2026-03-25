@@ -12,6 +12,11 @@ import type {
   ConnectMCPServerResponse,
   RotateMCPServerTokenResponse,
   MemoryStatsResponse,
+  CostSummaryResponse,
+  CostBreakdownResponse,
+  GetBillingUsageWebhookResponse,
+  ConfigureBillingUsageWebhookResponse,
+  DeleteBillingUsageWebhookResponse,
   ScratchsheetResponse,
   ListScopesResponse,
   GetScopeResponse,
@@ -42,13 +47,15 @@ import {
   KronosServerError,
 } from './errors';
 import { generateIdempotencyKey } from './utils';
+import {
+  KronosWebhookError,
+  KRONOS_WEBHOOK_EVENT_TYPE_HEADER,
+  KRONOS_WEBHOOK_SIGNATURE_HEADER,
+  KRONOS_WEBHOOK_TIMESTAMP_HEADER,
+} from './webhook-verification';
 
-// Service URLs are hardcoded in the library - users cannot configure these
-// These are YOUR backend services that power the library
-// These are replaced at BUILD TIME by tsup.config.ts reading from .env file
-// Defaults shown below - override via .env file in kronos-lib directory
-const WORKER_URL = process.env.KRONOS_WORKER_URL || 'https://api.kronos.ai';
-const MASTRA_URL = process.env.KRONOS_MASTRA_URL || 'https://mastra.kronos.ai';
+const DEFAULT_WORKER_URL = 'https://api.kronos.ai';
+const DEFAULT_MASTRA_URL = 'https://mastra.kronos.ai';
 const INTERNAL_CONTEXT_GRAPH_SKILL_NAME = '__internal_context_graph__';
 
 export class KronosClient {
@@ -58,22 +65,26 @@ export class KronosClient {
   private readonly appId: string;
 
   constructor(config: KronosClientConfig) {
-    // Validate required constructor parameters
     if (!config.apiKey) {
       throw new Error('KronosClient: apiKey is required in constructor');
     }
-    
     if (!config.appId) {
       throw new Error('KronosClient: appId is required in constructor');
     }
-    
-    // Service URLs are hardcoded - users cannot change these
-    // They are YOUR backend services, set at library build time
-    this.workerUrl = WORKER_URL.replace(/\/$/, '');
-    this.mastraUrl = MASTRA_URL.replace(/\/$/, '');
+    this.workerUrl = (config.workerUrl ?? process.env.KRONOS_WORKER_URL ?? DEFAULT_WORKER_URL).replace(/\/$/, '');
+    this.mastraUrl = (config.mastraUrl ?? process.env.KRONOS_MASTRA_URL ?? DEFAULT_MASTRA_URL).replace(/\/$/, '');
     this.apiKey = config.apiKey;
     this.appId = config.appId;
-    
+
+    const workerOverride = this.workerUrl !== DEFAULT_WORKER_URL;
+    const mastraOverride = this.mastraUrl !== DEFAULT_MASTRA_URL;
+    if (workerOverride || mastraOverride) {
+      console.log('[KronosClient] URL overrides in use:', {
+        workerUrl: this.workerUrl,
+        mastraUrl: this.mastraUrl,
+      });
+    }
+
     console.log('[KronosClient] ✅ KronosClient initialized:', {
       appId: this.appId,
       workerUrl: this.workerUrl,
@@ -390,6 +401,181 @@ export class KronosClient {
       tenant_user_id: params.tenant_user_id,
     }).toString()}`;
     return this.workerFetch<MemoryStatsResponse>(path, { method: 'GET' });
+  }
+
+  /**
+   * Get aggregated AI stage cost totals for the app, or for a single user if specified.
+   */
+  async getCostSummary(params: {
+    tenant_user_id?: string;
+  } = {}): Promise<CostSummaryResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+    });
+    if (params.tenant_user_id) {
+      query.set('tenant_user_id', params.tenant_user_id);
+    }
+
+    return this.workerFetch<CostSummaryResponse>(
+      `/v1/costs/summary?${query.toString()}`,
+      { method: 'GET' },
+    );
+  }
+
+  /**
+   * Get daily AI stage cost totals for the app, or for a single user if specified.
+   */
+  async getCostBreakdown(params: {
+    tenant_user_id?: string;
+    days?: number;
+  } = {}): Promise<CostBreakdownResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+    });
+    if (params.tenant_user_id) {
+      query.set('tenant_user_id', params.tenant_user_id);
+    }
+    if (typeof params.days === 'number' && Number.isFinite(params.days)) {
+      query.set('days', String(Math.trunc(params.days)));
+    }
+
+    return this.workerFetch<CostBreakdownResponse>(
+      `/v1/costs/breakdown?${query.toString()}`,
+      { method: 'GET' },
+    );
+  }
+
+  /**
+   * Get the app-level billing usage webhook configuration.
+   */
+  async getBillingUsageWebhook(): Promise<GetBillingUsageWebhookResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+    });
+
+    return this.workerFetch<GetBillingUsageWebhookResponse>(
+      `/v1/webhooks/billing-usage?${query.toString()}`,
+      { method: 'GET' },
+    );
+  }
+
+  /**
+   * Configure the app-level billing usage webhook.
+   */
+  async configureBillingUsageWebhook(params: {
+    webhook_url: string;
+    webhook_secret: string;
+    event_types?: Array<'billing.usage.updated'>;
+    status?: 'active' | 'disabled';
+  }): Promise<ConfigureBillingUsageWebhookResponse> {
+    return this.workerFetch<ConfigureBillingUsageWebhookResponse>(
+      '/v1/webhooks/billing-usage',
+      {
+        method: 'PUT',
+        json: {
+          app_id: this.appId,
+          webhook_url: params.webhook_url,
+          webhook_secret: params.webhook_secret,
+          event_types: params.event_types,
+          status: params.status,
+        },
+      },
+    );
+  }
+
+  /**
+   * Delete the app-level billing usage webhook configuration.
+   */
+  async deleteBillingUsageWebhook(): Promise<DeleteBillingUsageWebhookResponse> {
+    const query = new URLSearchParams({
+      app_id: this.appId,
+    });
+
+    return this.workerFetch<DeleteBillingUsageWebhookResponse>(
+      `/v1/webhooks/billing-usage?${query.toString()}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /**
+   * Verify an incoming billing usage webhook against the stored app webhook secret.
+   */
+  async verifyBillingUsageWebhook(params: {
+    payload: string;
+    signature: string;
+    timestamp: string;
+  }): Promise<boolean> {
+    const response = await this.workerFetch<{ valid: boolean }>(
+      '/v1/webhooks/billing-usage/verify',
+      {
+        method: 'POST',
+        json: {
+          app_id: this.appId,
+          payload: params.payload,
+          received_signature: params.signature,
+          received_timestamp: params.timestamp,
+        },
+      },
+    );
+
+    return response.valid;
+  }
+
+  /**
+   * Verify an incoming Kronos webhook request and optionally validate its payload shape.
+   */
+  async verifyWebhook<T = unknown>(
+    request: Request,
+    options: {
+      expectedEventType?: string;
+      validate?: (payload: unknown) => payload is T;
+    } = {},
+  ): Promise<T> {
+    const payload = await request.text();
+    const signature = request.headers.get(KRONOS_WEBHOOK_SIGNATURE_HEADER);
+    const timestamp = request.headers.get(KRONOS_WEBHOOK_TIMESTAMP_HEADER);
+
+    if (!signature || !timestamp) {
+      throw new KronosWebhookError('Missing webhook signature headers', 401);
+    }
+
+    const response = await this.workerFetch<{ valid: boolean }>(
+      '/v1/webhooks/verify',
+      {
+        method: 'POST',
+        json: {
+          app_id: this.appId,
+          payload,
+          received_signature: signature,
+          received_timestamp: timestamp,
+        },
+      },
+    );
+
+    if (!response.valid) {
+      throw new KronosWebhookError('Invalid webhook signature', 401);
+    }
+
+    const eventType = request.headers.get(KRONOS_WEBHOOK_EVENT_TYPE_HEADER);
+    if (options.expectedEventType && eventType !== options.expectedEventType) {
+      throw new KronosWebhookError(
+        `Unsupported webhook event type: ${eventType ?? 'missing'}`,
+        400,
+      );
+    }
+
+    let parsedPayload: unknown;
+    try {
+      parsedPayload = JSON.parse(payload);
+    } catch {
+      throw new KronosWebhookError('Invalid webhook payload', 400);
+    }
+
+    if (options.validate && !options.validate(parsedPayload)) {
+      throw new KronosWebhookError('Invalid webhook payload', 400);
+    }
+
+    return parsedPayload as T;
   }
 
   /**

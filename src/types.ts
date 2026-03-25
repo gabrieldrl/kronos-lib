@@ -144,6 +144,72 @@ export interface MemoryStatsResponse {
   scope_count: number;
 }
 
+export interface CostSummaryResponse {
+  app_id: string;
+  tenant_user_id: string | null;
+  total_cost_usd: number;
+  total_run_count: number;
+  priced_run_count: number;
+  unpriced_run_count: number;
+}
+
+export interface CostBreakdownPoint {
+  date: string;
+  total_cost_usd: number;
+  total_run_count: number;
+}
+
+export interface CostBreakdownResponse {
+  app_id: string;
+  tenant_user_id: string | null;
+  days: number;
+  points: CostBreakdownPoint[];
+}
+
+export interface BillingUsageWebhookEventData {
+  app_id: string;
+  tenant_user_id: string;
+  total_cost_usd: number;
+  latest_run_cost_usd: number;
+  updated_at: string;
+}
+
+export interface BillingUsageWebhookEvent {
+  id: string;
+  type: 'billing.usage.updated';
+  created_at: string;
+  data: BillingUsageWebhookEventData;
+}
+
+export interface GetBillingUsageWebhookResponse {
+  app_id: string;
+  configured: boolean;
+  webhook_url: string | null;
+  event_types: string[];
+  status: 'active' | 'disabled' | null;
+  updated_at: string | null;
+}
+
+export interface ConfigureBillingUsageWebhookRequest {
+  app_id: string;
+  webhook_url: string;
+  webhook_secret: string;
+  event_types?: Array<'billing.usage.updated'>;
+  status?: 'active' | 'disabled';
+}
+
+export interface ConfigureBillingUsageWebhookResponse {
+  app_id: string;
+  webhook_url: string;
+  event_types: string[];
+  status: 'active' | 'disabled';
+}
+
+export interface DeleteBillingUsageWebhookResponse {
+  deleted: boolean;
+  app_id: string;
+}
+
 export interface ScratchsheetResponse {
   scratchsheet: string | null;
   updated_at: string | null;
@@ -480,8 +546,13 @@ export interface KronosClientConfig {
   /** App ID - used for API key validation and request scoping */
   appId: string;
   /**
-   * Note: Service URLs (Worker and Mastra) are hardcoded in the library.
-   * These point to YOUR backend services and cannot be changed by users.
-   * For different environments, URLs are set at library BUILD TIME.
+   * Override Worker URL (e.g. for local dev: http://localhost:8787).
+   * Defaults to KRONOS_WORKER_URL env or https://api.kronos.ai.
    */
+  workerUrl?: string;
+  /**
+   * Override Mastra URL (e.g. for local dev: http://localhost:4001 for mercury-mastra, http://localhost:4111 for kronos/mastra).
+   * Defaults to KRONOS_MASTRA_URL env or https://mastra.kronos.ai.
+   */
+  mastraUrl?: string;
 }

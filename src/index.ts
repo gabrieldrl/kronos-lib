@@ -1,6 +1,18 @@
 export { KronosClient } from './client';
 export { generateIdempotencyKey } from './utils';
-export { verifyWebhookSecret } from './webhook-verification';
+export {
+  verifyWebhookSecret,
+  BILLING_USAGE_UPDATED_EVENT,
+  KRONOS_WEBHOOK_SIGNATURE_HEADER,
+  KRONOS_WEBHOOK_TIMESTAMP_HEADER,
+  KRONOS_WEBHOOK_EVENT_ID_HEADER,
+  KRONOS_WEBHOOK_EVENT_TYPE_HEADER,
+  buildKronosWebhookSignatureInput,
+  signKronosWebhookPayload,
+  verifyKronosWebhookSignature,
+  isBillingUsageWebhookEvent,
+  KronosWebhookError,
+} from './webhook-verification';
 export {
   KronosError,
   KronosBadRequestError,
@@ -29,6 +41,15 @@ export type {
   RotateMCPServerTokenRequest,
   RotateMCPServerTokenResponse,
   MemoryStatsResponse,
+  CostSummaryResponse,
+  CostBreakdownPoint,
+  CostBreakdownResponse,
+  BillingUsageWebhookEventData,
+  BillingUsageWebhookEvent,
+  GetBillingUsageWebhookResponse,
+  ConfigureBillingUsageWebhookRequest,
+  ConfigureBillingUsageWebhookResponse,
+  DeleteBillingUsageWebhookResponse,
   ScratchsheetResponse,
   ScopeSummary,
   ScopeDetail,

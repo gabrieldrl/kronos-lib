@@ -15,7 +15,7 @@ yarn add kronos-lib
 ## Quick Start
 
 ```typescript
-import { KronosClient } from 'kronos-lib';
+import { KronosClient } from '@gdrl/kronos-lib';
 
 const client = new KronosClient({
   workerUrl: 'https://your-worker.workers.dev',
@@ -81,6 +81,10 @@ await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 | `appId`       | App ID; injected into Worker and Mastra request bodies.                     |
 | `tenantUserId`| Tenant/user ID; injected into request bodies.                               |
 
+### Local development
+
+Set `KRONOS_WORKER_URL` and `KRONOS_MASTRA_URL` in your app's `.env` for local dev (e.g. `http://localhost:8787`, `http://localhost:4001`). Pass these when creating the client via your app's shared config helper, or the client will read them from `process.env`. Omit in production to use production defaults. For the frontend (KronosProvider), use `NEXT_PUBLIC_KRONOS_WORKER_URL` (mercury-nextjs already defaults to localhost).
+
 ## API Overview
 
 ### Ingest (Worker)
@@ -123,7 +127,7 @@ The SDK throws typed errors for HTTP failures:
 All extend `KronosError` and include `status`, `code`, and `body` when available.
 
 ```typescript
-import { KronosClient, KronosNotFoundError } from 'kronos-lib';
+import { KronosClient, KronosNotFoundError } from '@gdrl/kronos-lib';
 
 try {
   await client.getIngestStatus('missing-id');
@@ -145,7 +149,7 @@ exported from the `kronos-lib/react` subpath.
 For now, `useKronos` focuses on trigger operations (more domains can be added over time):
 
 ```tsx
-import { useKronos, type KronosTriggerOps } from 'kronos-lib/react';
+import { useKronos, type KronosTriggerOps } from '@gdrl/kronos-lib/react';
 
 const ops: KronosTriggerOps = {
   async listTriggers() {
