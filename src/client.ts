@@ -94,18 +94,17 @@ export class KronosClient {
       mastraUrl: this.mastraUrl,
       hasApiKey: !!this.apiKey,
     });
-    
-    // Perform async health check (fire and forget)
-    this.healthCheck().catch(() => {
+
+    void this.verifyWorkerHealth().catch(() => {
       // Health check failed, but don't block initialization
     });
   }
-  
+
   /**
-   * Perform a health check to verify the client can connect to the Kronos worker
-   * This is called automatically during initialization
+   * `GET ${workerUrl}/health` — logs result and returns whether the worker reported `status: ok`.
+   * Also invoked automatically once after construction (fire-and-forget).
    */
-  private async healthCheck(): Promise<void> {
+  async verifyWorkerHealth(): Promise<boolean> {
     try {
       const response = await fetch(`${this.workerUrl}/health`, {
         method: 'GET',
@@ -113,23 +112,28 @@ export class KronosClient {
           'Content-Type': 'application/json',
         },
       });
-      
+
       if (response.ok) {
-        const data = await response.json();
+        const data = (await response.json()) as { status?: string };
         if (data.status === 'ok') {
           console.log('[KronosClient] ✅ Health check passed - Client is connected and working');
-        } else {
-          console.warn('[KronosClient] ⚠️  Health check returned unexpected status:', data);
+          return true;
         }
-      } else {
-        console.warn(`[KronosClient] ⚠️  Health check failed with status ${response.status}. Client may not be working correctly.`);
+        console.warn('[KronosClient] ⚠️  Health check returned unexpected status:', data);
+        return false;
       }
-    } catch (error: any) {
-      console.warn('[KronosClient] ⚠️  Health check failed - Unable to connect to Kronos worker:', error.message);
+      console.warn(
+        `[KronosClient] ⚠️  Health check failed with status ${response.status}. Client may not be working correctly.`
+      );
+      return false;
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn('[KronosClient] ⚠️  Health check failed - Unable to connect to Kronos worker:', message);
       console.warn('[KronosClient] Please verify that:');
       console.warn('[KronosClient]   1. The worker URL is correct:', this.workerUrl);
       console.warn('[KronosClient]   2. The worker is running and accessible');
       console.warn('[KronosClient]   3. Network connectivity is available');
+      return false;
     }
   }
 
