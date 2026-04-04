@@ -83,7 +83,16 @@ await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 
 ### Local development
 
-Set `KRONOS_WORKER_URL` and `KRONOS_MASTRA_URL` (**kronos/mastra**, e.g. `http://localhost:8787`, `http://localhost:4111`) in your app's `.env` for local dev. Pass these when creating the client via your app's shared config helper, or the client will read them from `process.env`. Omit in production to use production defaults. For the frontend (KronosProvider), use `NEXT_PUBLIC_KRONOS_WORKER_URL` (mercury-nextjs already defaults to localhost). Mercury-mastra uses `NEXT_PUBLIC_MERCURY_MASTRA_URL` in mercury-nextjs, not `KRONOS_MASTRA_URL`.
+Default URLs (when config omits `workerUrl` / `mastraUrl`): Worker `https://kronos.gabedrlam.workers.dev`, Mastra `https://kronos-mastra.gdrl.dev` (`KRONOS_DEFAULT_WORKER_URL` / `KRONOS_DEFAULT_MASTRA_URL`).
+
+To override from the environment (without passing URLs in config), set exactly:
+
+- `KRONOS_OVERRIDE_WORKER_URL` — Kronos Worker base URL (e.g. `http://localhost:8787` for local).
+- `KRONOS_OVERRIDE_MASTRA_URL` — kronos/mastra base URL (e.g. `http://localhost:4111`).
+
+Resolution order: **constructor `workerUrl` / `mastraUrl`** → **override env** → **library defaults**.
+
+For the browser (`KronosProvider`), mercury-nextjs uses `NEXT_PUBLIC_KRONOS_WORKER_URL` or `KRONOS_OVERRIDE_WORKER_URL`, then the same default Worker URL. Mercury-mastra uses `NEXT_PUBLIC_MERCURY_MASTRA_URL` for mercury-mastra, not Kronos Mastra.
 
 ## API Overview
 
@@ -93,6 +102,8 @@ Set `KRONOS_WORKER_URL` and `KRONOS_MASTRA_URL` (**kronos/mastra**, e.g. `http:/
 - **`getIngestStatus(ingestId)`** – Get status and progress of an ingest.
 
 ### MCP Servers (Worker)
+
+Connect with **`connectMCPServer`** and call the MCP HTTP endpoint with the Bearer token. Built-in tools (names are stable for prompts) include **`query_agentic_memory`**, **`remember`** (async text ingest with optional JSON `metadata`, returns `ingest_started` / `ingest_id`), plus optional **`search_skills`** / **`read_skill`** and **`context_graph`** when enabled on the server.
 
 - **`createMCPServer(params)`** – Create an MCP server. Requires `name`, `collection_ids`. Optional: `description`. Returns MCP server metadata including `mcp_server_id`.
 - **`listMCPServers(params)`** – List MCP servers for a user. Returns metadata only (no token).

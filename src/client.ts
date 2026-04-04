@@ -56,10 +56,26 @@ import {
   KRONOS_WEBHOOK_SIGNATURE_HEADER,
   KRONOS_WEBHOOK_TIMESTAMP_HEADER,
 } from './webhook-verification';
+import {
+  KRONOS_DEFAULT_MASTRA_URL,
+  KRONOS_DEFAULT_WORKER_URL,
+} from './defaults';
 
-const DEFAULT_WORKER_URL = 'https://api.kronos.ai';
-const DEFAULT_MASTRA_URL = 'https://mastra.kronos.ai';
+const DEFAULT_WORKER_URL = KRONOS_DEFAULT_WORKER_URL;
+const DEFAULT_MASTRA_URL = KRONOS_DEFAULT_MASTRA_URL;
 const INTERNAL_CONTEXT_GRAPH_SKILL_NAME = '__internal_context_graph__';
+
+function resolveKronosBaseUrl(
+  configValue: string | undefined,
+  overrideEnv: string | undefined,
+  fallback: string
+): string {
+  const fromConfig = configValue?.trim();
+  if (fromConfig) return fromConfig.replace(/\/$/, '');
+  const fromEnv = overrideEnv?.trim();
+  if (fromEnv) return fromEnv.replace(/\/$/, '');
+  return fallback.replace(/\/$/, '');
+}
 
 export class KronosClient {
   private readonly workerUrl: string;
@@ -74,8 +90,16 @@ export class KronosClient {
     if (!config.appId) {
       throw new Error('KronosClient: appId is required in constructor');
     }
-    this.workerUrl = (config.workerUrl ?? process.env.KRONOS_WORKER_URL ?? DEFAULT_WORKER_URL).replace(/\/$/, '');
-    this.mastraUrl = (config.mastraUrl ?? process.env.KRONOS_MASTRA_URL ?? DEFAULT_MASTRA_URL).replace(/\/$/, '');
+    this.workerUrl = resolveKronosBaseUrl(
+      config.workerUrl,
+      process.env.KRONOS_OVERRIDE_WORKER_URL,
+      DEFAULT_WORKER_URL
+    );
+    this.mastraUrl = resolveKronosBaseUrl(
+      config.mastraUrl,
+      process.env.KRONOS_OVERRIDE_MASTRA_URL,
+      DEFAULT_MASTRA_URL
+    );
     this.apiKey = config.apiKey;
     this.appId = config.appId;
 

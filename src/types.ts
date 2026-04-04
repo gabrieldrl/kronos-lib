@@ -604,13 +604,13 @@ export interface KronosClientConfig {
   /** App ID - used for API key validation and request scoping */
   appId: string;
   /**
-   * Override Worker URL (e.g. for local dev: http://localhost:8787).
-   * Defaults to KRONOS_WORKER_URL env or https://api.kronos.ai.
+   * Override Worker URL (optional). If omitted, uses `KRONOS_OVERRIDE_WORKER_URL` then
+   * `KRONOS_DEFAULT_WORKER_URL` from `@gdrl/kronos-lib`.
    */
   workerUrl?: string;
   /**
-   * **Kronos/mastra** base URL (e.g. local http://localhost:4111). Not mercury-mastra (:4001).
-   * Defaults to `KRONOS_MASTRA_URL` env or https://mastra.kronos.ai.
+   * **Kronos/mastra** base URL (optional). Not mercury-mastra (:4001). If omitted, uses
+   * `KRONOS_OVERRIDE_MASTRA_URL` then `KRONOS_DEFAULT_MASTRA_URL` from `@gdrl/kronos-lib`.
    */
   mastraUrl?: string;
 }

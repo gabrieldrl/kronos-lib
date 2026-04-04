@@ -1,4 +1,5 @@
 export { KronosClient } from './client';
+export { KRONOS_DEFAULT_WORKER_URL, KRONOS_DEFAULT_MASTRA_URL } from './defaults';
 export { generateIdempotencyKey } from './utils';
 export {
   verifyWebhookSecret,
