@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts', 'src/react/index.ts', 'src/defaults.ts'],
+  entry: ['src/index.ts', 'src/react/index.ts', 'src/defaults.ts', 'src/ai-sdk.ts'],
   format: ['cjs', 'esm'],
   dts: true,
   splitting: false,

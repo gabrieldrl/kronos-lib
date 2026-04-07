@@ -1,77 +1,41 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { KronosUserClient } from '../oauth-client';
 import type {
-  TriggerRecord,
-  TriggerDetailsRecord,
-  ListTriggersResponse,
-  ListTriggerExecutionsResponse,
-  UpdateTriggerResponse,
-  DeleteTriggerResponse,
-  MemoryStatsResponse,
-  CostSummaryResponse,
-  CostBreakdownResponse,
-  CostUsageIngestAveragesResponse,
-  GetMCPServerResponse,
   ConnectMCPServerResponse,
-  ScopeDetail,
-  ListScopesResponse,
-  CreateScopeResponse,
-  RefreshScopeResponse,
-  UpdateScopeResponse,
-  SkillSummaryRecord,
-  SkillManageResponse,
-  SkillFileInput,
-  SkillReadMode,
-  SkillFileContentMode,
-  ContextGraphSummaryResponse,
   ContextGraphReadResponse,
+  ContextGraphSummaryResponse,
+  CostBreakdownResponse,
+  CostSummaryResponse,
+  KronosGrantLlmUsageResponse,
+  CostUsageIngestAveragesResponse,
+  DeleteTriggerResponse,
+  GetMCPServerResponse,
+  ListScopesResponse,
+  ListTriggerExecutionsResponse,
+  ListTriggersResponse,
+  MemoryStatsResponse,
+  ScopeDetail,
+  SkillFileContentMode,
+  SkillFileInput,
   SkillFileRecord,
+  SkillManageResponse,
+  SkillReadMode,
+  SkillSummaryRecord,
+  TriggerDetailsRecord,
+  TriggerRecord,
+  TriggerStatus,
+  UpdateTriggerResponse,
+  LLMChatParams,
+  LLMChatResponse,
+  LLMStreamChunk,
+  WalletBalanceResponse,
+  WalletTransactionsResponse,
 } from '../types';
 import { useKronosContext } from './KronosProvider';
 
-const INTERNAL_CONTEXT_GRAPH_SKILL_NAME = '__internal_context_graph__';
-
-// ---------------------------------------------------------------------------
-// Legacy ops interface (kept for backward compatibility)
-// ---------------------------------------------------------------------------
-
-export interface KronosTriggerOps {
-  listTriggers(params: {
-    tenantUserId: string;
-  }): Promise<ListTriggersResponse>;
-
-  createNlTrigger(params: {
-    tenantUserId: string;
-    title: string;
-    nl: string;
-    actionDescription: string;
-    webhookUrl: string;
-    webhookSecret: string;
-  }): Promise<{ triggerId: string | null }>;
-
-  getTriggerDetails?(params: {
-    tenantUserId: string;
-    triggerId: string;
-  }): Promise<TriggerDetailsRecord>;
-
-  listTriggerExecutions?(params: {
-    tenantUserId: string;
-    triggerId: string;
-    limit?: number;
-    offset?: number;
-  }): Promise<ListTriggerExecutionsResponse>;
-}
-
-export interface UseKronosLegacyArgs {
-  ops: KronosTriggerOps;
-  tenantUserId: string;
-}
-
-// ---------------------------------------------------------------------------
-// Result type
-// ---------------------------------------------------------------------------
-
 export interface UseKronosResult {
-  // -- Triggers --
+  /** True when a valid Kronos token is available and the client is ready. */
+  isConnected: boolean;
   triggers: TriggerRecord[] | null;
   triggersLoading: boolean;
   triggersError: string | null;
@@ -82,39 +46,32 @@ export interface UseKronosResult {
     limit?: number;
     offset?: number;
   }) => Promise<ListTriggerExecutionsResponse>;
-
   createNlTrigger: (params: {
     title: string;
     nl: string;
     actionDescription: string;
-    /** Where Kronos delivers trigger events (your app’s choice; often from server env). */
     webhookUrl: string;
     webhookSecret: string;
   }) => Promise<{ triggerId: string | null }>;
   createLoading: boolean;
   createError: string | null;
-
   updateTrigger: (params: {
     triggerId: string;
     title?: string | null;
     actionDescription?: string;
     triggerSpec?: Record<string, unknown>;
-    status?: string;
+    status?: TriggerStatus;
     metadata?: Record<string, unknown>;
   }) => Promise<UpdateTriggerResponse>;
   updateLoading: boolean;
   updateError: string | null;
-
   deleteTrigger: (params: { triggerId: string }) => Promise<DeleteTriggerResponse>;
   deleteLoading: boolean;
   deleteError: string | null;
-
-  // -- Memory stats --
   memoryStats: MemoryStatsResponse | null;
   memoryStatsLoading: boolean;
   memoryStatsError: string | null;
   refreshMemoryStats: () => Promise<void>;
-
   costSummary: CostSummaryResponse | null;
   costSummaryLoading: boolean;
   costSummaryError: string | null;
@@ -123,64 +80,27 @@ export interface UseKronosResult {
   costBreakdownLoading: boolean;
   costBreakdownError: string | null;
   refreshCostBreakdown: (days?: number) => Promise<void>;
-
   costUsageIngestAverages: CostUsageIngestAveragesResponse | null;
   costUsageIngestAveragesLoading: boolean;
   costUsageIngestAveragesError: string | null;
-  /** @param options.days rolling window (default 30). @param options.allTime ignore days and use full history. */
   refreshCostUsageIngestAverages: (options?: {
     days?: number;
     allTime?: boolean;
   }) => Promise<void>;
-
-  // -- Scopes --
+  grantLlmUsage: KronosGrantLlmUsageResponse | null;
+  grantLlmUsageLoading: boolean;
+  grantLlmUsageError: string | null;
+  refreshGrantLlmUsage: (params?: { months?: number }) => Promise<void>;
   scopes: ScopeDetail[] | null;
   scopesLoading: boolean;
   scopesError: string | null;
   refreshScopes: () => Promise<void>;
-
   getMCPServer: (params: { serverId: string }) => Promise<GetMCPServerResponse>;
   connectMCPServer: (params: { serverId: string }) => Promise<ConnectMCPServerResponse>;
-
-  createScope: (params: {
-    name: string;
-    include_query: string;
-    description?: string;
-  }) => Promise<{
-    scope_id: string | null;
-    backfill_job_id?: string;
-    mcp_server_id?: string | null;
-    mcp_server_error?: string | null;
-  }>;
-  createScopeLoading: boolean;
-  createScopeError: string | null;
-
-  updateScope: (params: {
-    scopeId: string;
-    patch: {
-      name?: string;
-      description?: string | null;
-      include_query?: string;
-      exclude_query?: string | null;
-    };
-  }) => Promise<UpdateScopeResponse>;
-  updateScopeLoading: boolean;
-  updateScopeError: string | null;
-
-  refreshScope: (params: { scopeId: string }) => Promise<RefreshScopeResponse>;
-  refreshScopeLoading: boolean;
-  refreshScopeError: string | null;
-
-  deleteScope: (params: { scopeId: string }) => Promise<{ deleted: boolean }>;
-  deleteScopeLoading: boolean;
-  deleteScopeError: string | null;
-
-  // -- Skills --
   skills: SkillSummaryRecord[] | null;
   skillsLoading: boolean;
   skillsError: string | null;
   refreshSkills: () => Promise<void>;
-
   createSkill: (params: {
     name: string;
     description: string;
@@ -190,14 +110,12 @@ export interface UseKronosResult {
   }) => Promise<{ skillId: string | null }>;
   createSkillLoading: boolean;
   createSkillError: string | null;
-
   readSkill: (params: {
     skillId: string;
     mode: SkillReadMode;
     files?: string[];
     fileContent?: SkillFileContentMode;
   }) => Promise<SkillManageResponse>;
-
   updateSkill: (params: {
     skillId: string;
     patch: {
@@ -213,53 +131,28 @@ export interface UseKronosResult {
   }) => Promise<SkillManageResponse>;
   updateSkillLoading: boolean;
   updateSkillError: string | null;
-
   deleteSkill: (params: { skillId: string }) => Promise<SkillManageResponse>;
   deleteSkillLoading: boolean;
   deleteSkillError: string | null;
-
   getContextGraph: () => Promise<ContextGraphSummaryResponse>;
   readContextGraph: (params?: { path?: string }) => Promise<ContextGraphReadResponse>;
+  llmChat: (params: LLMChatParams) => Promise<LLMChatResponse>;
+  llmChatStream: (params: LLMChatParams) => AsyncGenerator<LLMStreamChunk>;
+  walletBalance: WalletBalanceResponse | null;
+  walletBalanceLoading: boolean;
+  walletBalanceError: string | null;
+  refreshWalletBalance: () => Promise<void>;
+  getWalletTransactions: (params?: { limit?: number; offset?: number }) => Promise<WalletTransactionsResponse>;
 }
 
-export type UseKronosArgs = UseKronosLegacyArgs | undefined;
+const INTERNAL_CONTEXT_GRAPH_SKILL_NAME = '__internal_context_graph__';
+const CONTEXT_GRAPH_PROCEDURE_PATH =
+  /^procedures\/[a-zA-Z0-9][a-zA-Z0-9_.-]*\.md$/;
 
-// ---------------------------------------------------------------------------
-// Direct-fetch helper
-// ---------------------------------------------------------------------------
-
-async function directFetch<T>(
-  baseUrl: string,
-  token: string,
-  path: string,
-  options: { method?: string; body?: unknown } = {},
-): Promise<T> {
-  const res = await fetch(`${baseUrl}${path}`, {
-    method: options.method ?? 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-
-  const text = await res.text();
-  let data: unknown;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
-  }
-
-  if (!res.ok) {
-    const msg =
-      (data && typeof data === 'object' && 'error' in data && typeof (data as any).error === 'string')
-        ? (data as any).error
-        : `Request failed with status ${res.status}`;
-    throw new Error(msg);
-  }
-
-  return data as T;
+function assertReadableContextGraphPath(path: string): void {
+  if (path === 'SKILL.md') return;
+  if (CONTEXT_GRAPH_PROCEDURE_PATH.test(path)) return;
+  throw new Error('Only SKILL.md or procedures/*.md paths are allowed');
 }
 
 function parseContextGraphProcedures(
@@ -314,46 +207,38 @@ function parseContextGraphProcedures(
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
-/** Basename may use hyphens, underscores, or digits (L4 often uses snake_case slugs). */
-const CONTEXT_GRAPH_PROCEDURE_PATH =
-  /^procedures\/[a-zA-Z0-9][a-zA-Z0-9_.-]*\.md$/;
-
-function assertReadableContextGraphPath(path: string): void {
-  if (path === 'SKILL.md') return;
-  if (CONTEXT_GRAPH_PROCEDURE_PATH.test(path)) return;
-  throw new Error('Only SKILL.md or procedures/*.md paths are allowed');
+function getRequiredClient(client: KronosUserClient | null): KronosUserClient {
+  if (!client) {
+    throw new Error('useKronos requires a ready KronosProvider');
+  }
+  return client;
 }
 
-// ---------------------------------------------------------------------------
-// Hook implementation
-// ---------------------------------------------------------------------------
-
-export function useKronos(args?: UseKronosArgs): UseKronosResult {
+export function useKronos(): UseKronosResult {
   const ctx = useKronosContext();
+  const client = useMemo(() => {
+    if (!ctx?.token) return null;
+    return new KronosUserClient({
+      accessToken: ctx.token,
+      workerUrl: ctx.baseUrl,
+      baseUrl: ctx.baseUrl,
+    });
+  }, [ctx?.baseUrl, ctx?.token]);
 
-  const isProvider = !!ctx && !args;
-  const legacyArgs = args as UseKronosLegacyArgs | undefined;
-
-  // --- Trigger state ---
   const [triggers, setTriggers] = useState<TriggerRecord[] | null>(null);
-  const [triggersLoading, setTriggersLoading] = useState(true);
+  const [triggersLoading, setTriggersLoading] = useState(false);
   const [triggersError, setTriggersError] = useState<string | null>(null);
-
   const [createLoading, setCreateLoading] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-
   const [updateLoading, setUpdateLoading] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
-
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  // --- Memory stats state ---
   const [memoryStats, setMemoryStats] = useState<MemoryStatsResponse | null>(null);
   const [memoryStatsLoading, setMemoryStatsLoading] = useState(false);
   const [memoryStatsError, setMemoryStatsError] = useState<string | null>(null);
 
-  // --- Cost summary state ---
   const [costSummary, setCostSummary] = useState<CostSummaryResponse | null>(null);
   const [costSummaryLoading, setCostSummaryLoading] = useState(false);
   const [costSummaryError, setCostSummaryError] = useState<string | null>(null);
@@ -366,151 +251,57 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     useState(false);
   const [costUsageIngestAveragesError, setCostUsageIngestAveragesError] =
     useState<string | null>(null);
+  const [grantLlmUsage, setGrantLlmUsage] = useState<KronosGrantLlmUsageResponse | null>(null);
+  const [grantLlmUsageLoading, setGrantLlmUsageLoading] = useState(false);
+  const [grantLlmUsageError, setGrantLlmUsageError] = useState<string | null>(null);
 
-  // --- Scopes state ---
   const [scopes, setScopes] = useState<ScopeDetail[] | null>(null);
   const [scopesLoading, setScopesLoading] = useState(false);
   const [scopesError, setScopesError] = useState<string | null>(null);
 
-  const [createScopeLoading, setCreateScopeLoading] = useState(false);
-  const [createScopeError, setCreateScopeError] = useState<string | null>(null);
-
-  const [updateScopeLoading, setUpdateScopeLoading] = useState(false);
-  const [updateScopeError, setUpdateScopeError] = useState<string | null>(null);
-
-  const [refreshScopeLoading, setRefreshScopeLoading] = useState(false);
-  const [refreshScopeError, setRefreshScopeError] = useState<string | null>(null);
-
-  const [deleteScopeLoading, setDeleteScopeLoading] = useState(false);
-  const [deleteScopeError, setDeleteScopeError] = useState<string | null>(null);
-
-  // --- Skills state ---
   const [skills, setSkills] = useState<SkillSummaryRecord[] | null>(null);
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsError, setSkillsError] = useState<string | null>(null);
-
   const [createSkillLoading, setCreateSkillLoading] = useState(false);
   const [createSkillError, setCreateSkillError] = useState<string | null>(null);
-
   const [updateSkillLoading, setUpdateSkillLoading] = useState(false);
   const [updateSkillError, setUpdateSkillError] = useState<string | null>(null);
-
   const [deleteSkillLoading, setDeleteSkillLoading] = useState(false);
   const [deleteSkillError, setDeleteSkillError] = useState<string | null>(null);
 
-  // =========================================================================
-  // Triggers
-  // =========================================================================
-
   const loadTriggers = useCallback(async () => {
+    if (!client) return;
     setTriggersLoading(true);
     setTriggersError(null);
     try {
-      let response: ListTriggersResponse;
-
-      if (isProvider && ctx?.token) {
-        response = await directFetch<ListTriggersResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/triggers',
-        );
-      } else if (legacyArgs) {
-        response = await legacyArgs.ops.listTriggers({
-          tenantUserId: legacyArgs.tenantUserId,
-        });
-      } else {
-        throw new Error('useKronos: no KronosProvider and no ops provided');
-      }
-
+      const response = await client.triggers.list();
       setTriggers(Array.isArray(response.triggers) ? response.triggers : []);
     } catch (error: unknown) {
-      setTriggersError(
-        error instanceof Error ? error.message : 'Failed to load Kronos triggers',
-      );
+      setTriggersError(error instanceof Error ? error.message : 'Failed to load Kronos automations');
       setTriggers([]);
     } finally {
       setTriggersLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token, legacyArgs?.ops, legacyArgs?.tenantUserId]);
+  }, [client]);
 
   useEffect(() => {
-    if (isProvider && !ctx?.isReady) return;
+    if (!ctx?.isReady || !client) return;
     void loadTriggers();
-  }, [loadTriggers, isProvider, ctx?.isReady]);
+  }, [client, ctx?.isReady, loadTriggers]);
 
   const refreshTriggers = useCallback(async () => {
     await loadTriggers();
   }, [loadTriggers]);
 
   const getTriggerDetails = useCallback(
-    async (params: { triggerId: string }) => {
-      if (isProvider && ctx?.token) {
-        return directFetch<TriggerDetailsRecord>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/triggers/${encodeURIComponent(params.triggerId)}`,
-        );
-      }
-
-      if (legacyArgs?.ops.getTriggerDetails) {
-        return legacyArgs.ops.getTriggerDetails({
-          tenantUserId: legacyArgs.tenantUserId,
-          triggerId: params.triggerId,
-        });
-      }
-
-      throw new Error('getTriggerDetails requires KronosProvider or ops.getTriggerDetails');
-    },
-    [
-      isProvider,
-      ctx?.baseUrl,
-      ctx?.token,
-      legacyArgs?.ops,
-      legacyArgs?.ops.getTriggerDetails,
-      legacyArgs?.tenantUserId,
-    ],
+    async (params: { triggerId: string }) => getRequiredClient(client).triggers.get(params.triggerId),
+    [client],
   );
 
   const listTriggerExecutions = useCallback(
-    async (params: { triggerId: string; limit?: number; offset?: number }) => {
-      if (isProvider && ctx?.token) {
-        const query = new URLSearchParams();
-        if (typeof params.limit === 'number') {
-          query.set('limit', String(params.limit));
-        }
-        if (typeof params.offset === 'number') {
-          query.set('offset', String(params.offset));
-        }
-
-        const suffix = query.toString().length > 0 ? `?${query.toString()}` : '';
-        return directFetch<ListTriggerExecutionsResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/triggers/${encodeURIComponent(params.triggerId)}/executions${suffix}`,
-        );
-      }
-
-      if (legacyArgs?.ops.listTriggerExecutions) {
-        return legacyArgs.ops.listTriggerExecutions({
-          tenantUserId: legacyArgs.tenantUserId,
-          triggerId: params.triggerId,
-          limit: params.limit,
-          offset: params.offset,
-        });
-      }
-
-      throw new Error(
-        'listTriggerExecutions requires KronosProvider or ops.listTriggerExecutions',
-      );
-    },
-    [
-      isProvider,
-      ctx?.baseUrl,
-      ctx?.token,
-      legacyArgs?.ops,
-      legacyArgs?.ops.listTriggerExecutions,
-      legacyArgs?.tenantUserId,
-    ],
+    async (params: { triggerId: string; limit?: number; offset?: number }) =>
+      getRequiredClient(client).triggers.listExecutions(params.triggerId, { limit: params.limit, offset: params.offset }),
+    [client],
   );
 
   const createNlTrigger = useCallback(
@@ -524,52 +315,26 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       setCreateLoading(true);
       setCreateError(null);
       try {
-        let triggerId: string | null = null;
-
-        if (isProvider && ctx?.token) {
-          const res = await directFetch<{ trigger_id?: string }>(
-            ctx.baseUrl,
-            ctx.token,
-            '/v1/triggers',
-            {
-              method: 'POST',
-              body: {
-                trigger_type: 'nl_webhook',
-                trigger_spec: { nl: params.nl },
-                title: params.title.trim(),
-                action_description: params.actionDescription,
-                webhook_url: params.webhookUrl.trim(),
-                webhook_secret: params.webhookSecret,
-              },
-            },
-          );
-          triggerId = res.trigger_id ?? null;
-        } else if (legacyArgs) {
-          const res = await legacyArgs.ops.createNlTrigger({
-            tenantUserId: legacyArgs.tenantUserId,
-            title: params.title,
-            nl: params.nl,
-            actionDescription: params.actionDescription,
-            webhookUrl: params.webhookUrl,
-            webhookSecret: params.webhookSecret,
-          });
-          triggerId = res.triggerId;
-        } else {
-          throw new Error('useKronos: no KronosProvider and no ops provided');
-        }
-
+        const response = await getRequiredClient(client).triggers.schedule({
+          type: 'nl_webhook',
+          spec: { nl: params.nl },
+          title: params.title.trim(),
+          actionDescription: params.actionDescription,
+          webhookUrl: params.webhookUrl.trim(),
+          webhookSecret: params.webhookSecret,
+        });
         void loadTriggers();
-        return { triggerId };
+        return { triggerId: response.triggerId };
       } catch (error: unknown) {
         const message =
-          error instanceof Error ? error.message : 'Failed to create Kronos trigger';
+          error instanceof Error ? error.message : 'Failed to create Kronos automation';
         setCreateError(message);
         return { triggerId: null };
       } finally {
         setCreateLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, legacyArgs?.ops, legacyArgs?.tenantUserId, loadTriggers],
+    [client, loadTriggers],
   );
 
   const updateTrigger = useCallback(
@@ -578,163 +343,95 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       title?: string | null;
       actionDescription?: string;
       triggerSpec?: Record<string, unknown>;
-      status?: string;
+      status?: TriggerStatus;
       metadata?: Record<string, unknown>;
     }) => {
       setUpdateLoading(true);
       setUpdateError(null);
       try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('updateTrigger requires KronosProvider');
-        }
-
-        const body: Record<string, unknown> = {};
-        if (params.title !== undefined) {
-          body.title = params.title;
-        }
-        if (params.actionDescription !== undefined) {
-          body.action_description = params.actionDescription;
-        }
-        if (params.triggerSpec !== undefined) {
-          body.trigger_spec = params.triggerSpec;
-        }
-        if (params.status !== undefined) {
-          body.status = params.status;
-        }
-        if (params.metadata !== undefined) {
-          body.metadata = params.metadata;
-        }
-
-        const res = await directFetch<UpdateTriggerResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/triggers/${encodeURIComponent(params.triggerId)}`,
-          {
-            method: 'PUT',
-            body,
-          },
-        );
-
+        const response = await getRequiredClient(client).triggers.update(params.triggerId, {
+          title: params.title,
+          actionDescription: params.actionDescription,
+          spec: params.triggerSpec,
+          status: params.status,
+          metadata: params.metadata,
+        });
         void loadTriggers();
-        return res;
+        return response;
       } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to update trigger';
-        setUpdateError(message);
+        setUpdateError(error instanceof Error ? error.message : 'Failed to update automation');
         throw error;
       } finally {
         setUpdateLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadTriggers],
+    [client, loadTriggers],
   );
 
-  const deleteTriggerFn = useCallback(
+  const deleteTrigger = useCallback(
     async (params: { triggerId: string }) => {
       setDeleteLoading(true);
       setDeleteError(null);
       try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('deleteTrigger requires KronosProvider');
-        }
-
-        const res = await directFetch<DeleteTriggerResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/triggers/${encodeURIComponent(params.triggerId)}`,
-          { method: 'DELETE' },
-        );
-
+        const response = await getRequiredClient(client).triggers.delete(params.triggerId);
         void loadTriggers();
-        return res;
+        return response;
       } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to delete trigger';
-        setDeleteError(message);
+        setDeleteError(error instanceof Error ? error.message : 'Failed to delete automation');
         throw error;
       } finally {
         setDeleteLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadTriggers],
+    [client, loadTriggers],
   );
 
-  // =========================================================================
-  // Memory stats
-  // =========================================================================
-
   const loadMemoryStats = useCallback(async () => {
-    if (!isProvider || !ctx?.token) return;
+    if (!client) return;
     setMemoryStatsLoading(true);
     setMemoryStatsError(null);
     try {
-      const res = await directFetch<MemoryStatsResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/memory-stats',
-      );
-      setMemoryStats(res);
+      setMemoryStats(await client.memory.getStats());
     } catch (error: unknown) {
-      setMemoryStatsError(
-        error instanceof Error ? error.message : 'Failed to load memory stats',
-      );
+      setMemoryStatsError(error instanceof Error ? error.message : 'Failed to load memory stats');
     } finally {
       setMemoryStatsLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const refreshMemoryStats = useCallback(async () => {
     await loadMemoryStats();
   }, [loadMemoryStats]);
 
-  // =========================================================================
-  // Cost summary
-  // =========================================================================
-
   const loadCostSummary = useCallback(async () => {
-    if (!isProvider || !ctx?.token) return;
+    if (!client) return;
     setCostSummaryLoading(true);
     setCostSummaryError(null);
     try {
-      const res = await directFetch<CostSummaryResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/costs/summary',
-      );
-      setCostSummary(res);
+      setCostSummary(await client.costs.getSummary());
     } catch (error: unknown) {
-      setCostSummaryError(
-        error instanceof Error ? error.message : 'Failed to load cost summary',
-      );
+      setCostSummaryError(error instanceof Error ? error.message : 'Failed to load cost summary');
     } finally {
       setCostSummaryLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const refreshCostSummary = useCallback(async () => {
     await loadCostSummary();
   }, [loadCostSummary]);
 
   const loadCostBreakdown = useCallback(async (days = 7) => {
-    if (!isProvider || !ctx?.token) return;
+    if (!client) return;
     setCostBreakdownLoading(true);
     setCostBreakdownError(null);
     try {
-      const query = new URLSearchParams({ days: String(days) });
-      const res = await directFetch<CostBreakdownResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        `/v1/costs/breakdown?${query.toString()}`,
-      );
-      setCostBreakdown(res);
+      setCostBreakdown(await client.costs.getBreakdown({ days }));
     } catch (error: unknown) {
-      setCostBreakdownError(
-        error instanceof Error ? error.message : 'Failed to load cost breakdown',
-      );
+      setCostBreakdownError(error instanceof Error ? error.message : 'Failed to load cost breakdown');
     } finally {
       setCostBreakdownLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const refreshCostBreakdown = useCallback(async (days = 7) => {
     await loadCostBreakdown(days);
@@ -742,27 +439,11 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
 
   const loadCostUsageIngestAverages = useCallback(
     async (options?: { days?: number; allTime?: boolean }) => {
-      if (!isProvider || !ctx?.token) return;
+      if (!client) return;
       setCostUsageIngestAveragesLoading(true);
       setCostUsageIngestAveragesError(null);
       try {
-        const query = new URLSearchParams();
-        if (options?.allTime) {
-          query.set('days', 'all');
-        } else if (typeof options?.days === 'number' && Number.isFinite(options.days)) {
-          query.set('days', String(Math.trunc(options.days)));
-        }
-        const qs = query.toString();
-        const path =
-          qs.length > 0
-            ? `/v1/costs/usage/ingest-averages?${qs}`
-            : '/v1/costs/usage/ingest-averages';
-        const res = await directFetch<CostUsageIngestAveragesResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          path,
-        );
-        setCostUsageIngestAverages(res);
+        setCostUsageIngestAverages(await client.costs.getIngestAverages(options));
       } catch (error: unknown) {
         setCostUsageIngestAveragesError(
           error instanceof Error ? error.message : 'Failed to load ingest usage averages',
@@ -771,7 +452,7 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
         setCostUsageIngestAveragesLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token],
+    [client],
   );
 
   const refreshCostUsageIngestAverages = useCallback(
@@ -781,252 +462,68 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     [loadCostUsageIngestAverages],
   );
 
-  // =========================================================================
-  // Scopes
-  // =========================================================================
+  const loadGrantLlmUsage = useCallback(async (params?: { months?: number }) => {
+    if (!client) return;
+    setGrantLlmUsageLoading(true);
+    setGrantLlmUsageError(null);
+    try {
+      setGrantLlmUsage(await client.grant.getLlmUsage(params));
+    } catch (error: unknown) {
+      setGrantLlmUsageError(
+        error instanceof Error ? error.message : 'Failed to load grant LLM usage',
+      );
+    } finally {
+      setGrantLlmUsageLoading(false);
+    }
+  }, [client]);
+
+  const refreshGrantLlmUsage = useCallback(async (params?: { months?: number }) => {
+    await loadGrantLlmUsage(params);
+  }, [loadGrantLlmUsage]);
 
   const loadScopes = useCallback(async () => {
-    if (!isProvider || !ctx?.token) return;
+    if (!client) return;
     setScopesLoading(true);
     setScopesError(null);
     try {
-      const res = await directFetch<ListScopesResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/scopes',
-      );
-      setScopes(Array.isArray(res.scopes) ? res.scopes : []);
+      const response: ListScopesResponse = await client.scopes.list();
+      setScopes(Array.isArray(response.scopes) ? response.scopes : []);
     } catch (error: unknown) {
-      setScopesError(
-        error instanceof Error ? error.message : 'Failed to load scopes',
-      );
+      setScopesError(error instanceof Error ? error.message : 'Failed to load scopes');
       setScopes([]);
     } finally {
       setScopesLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const refreshScopes = useCallback(async () => {
     await loadScopes();
   }, [loadScopes]);
 
   const getMCPServer = useCallback(
-    async (params: { serverId: string }) => {
-      if (!isProvider || !ctx?.token) {
-        throw new Error('getMCPServer requires KronosProvider');
-      }
-
-      return directFetch<GetMCPServerResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        `/v1/mcp-servers/${encodeURIComponent(params.serverId)}`,
-      );
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token],
+    async (params: { serverId: string }) => getRequiredClient(client).mcp.getServer(params.serverId),
+    [client],
   );
 
   const connectMCPServer = useCallback(
-    async (params: { serverId: string }) => {
-      if (!isProvider || !ctx?.token) {
-        throw new Error('connectMCPServer requires KronosProvider');
-      }
-
-      return directFetch<ConnectMCPServerResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        `/v1/mcp-servers/${encodeURIComponent(params.serverId)}/connect`,
-        {
-          method: 'POST',
-          body: {},
-        },
-      );
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token],
+    async (params: { serverId: string }) => getRequiredClient(client).mcp.connect(params.serverId),
+    [client],
   );
-
-  const createScope = useCallback(
-    async (params: { name: string; include_query: string; description?: string }) => {
-      setCreateScopeLoading(true);
-      setCreateScopeError(null);
-      try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('createScope requires KronosProvider');
-        }
-
-        const res = await directFetch<CreateScopeResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/scopes',
-          {
-            method: 'POST',
-            body: {
-              name: params.name,
-              include_query: params.include_query,
-              description: params.description,
-            },
-          },
-        );
-
-        void loadScopes();
-        if (res.mcp_server_error) {
-          setCreateScopeError(res.mcp_server_error);
-        }
-        return {
-          scope_id: res.scope_id ?? null,
-          backfill_job_id: res.backfill_job_id,
-          mcp_server_id: res.mcp_server_id ?? null,
-          mcp_server_error: res.mcp_server_error ?? null,
-        };
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to create scope';
-        setCreateScopeError(message);
-        return { scope_id: null, mcp_server_id: null, mcp_server_error: message };
-      } finally {
-        setCreateScopeLoading(false);
-      }
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
-  );
-
-  const updateScopeFn = useCallback(
-    async (params: {
-      scopeId: string;
-      patch: {
-        name?: string;
-        description?: string | null;
-        include_query?: string;
-        exclude_query?: string | null;
-      };
-    }) => {
-      setUpdateScopeLoading(true);
-      setUpdateScopeError(null);
-      try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('updateScope requires KronosProvider');
-        }
-
-        const res = await directFetch<UpdateScopeResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/scopes/${encodeURIComponent(params.scopeId)}`,
-          {
-            method: 'PATCH',
-            body: params.patch,
-          },
-        );
-
-        void loadScopes();
-        return res;
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to update scope';
-        setUpdateScopeError(message);
-        throw error;
-      } finally {
-        setUpdateScopeLoading(false);
-      }
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
-  );
-
-  const refreshScopeFn = useCallback(
-    async (params: { scopeId: string }) => {
-      setRefreshScopeLoading(true);
-      setRefreshScopeError(null);
-      try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('refreshScope requires KronosProvider');
-        }
-
-        const res = await directFetch<RefreshScopeResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/scopes/${encodeURIComponent(params.scopeId)}/refresh`,
-          {
-            method: 'POST',
-            body: {},
-          },
-        );
-
-        void loadScopes();
-        return res;
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to refresh scope';
-        setRefreshScopeError(message);
-        throw error;
-      } finally {
-        setRefreshScopeLoading(false);
-      }
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
-  );
-
-  const deleteScopeFn = useCallback(
-    async (params: { scopeId: string }) => {
-      setDeleteScopeLoading(true);
-      setDeleteScopeError(null);
-      try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('deleteScope requires KronosProvider');
-        }
-
-        const res = await directFetch<{ deleted: boolean }>(
-          ctx.baseUrl,
-          ctx.token,
-          `/v1/scopes/${encodeURIComponent(params.scopeId)}`,
-          { method: 'DELETE' },
-        );
-
-        void loadScopes();
-        return res;
-      } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to delete scope';
-        setDeleteScopeError(message);
-        throw error;
-      } finally {
-        setDeleteScopeLoading(false);
-      }
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token, loadScopes],
-  );
-
-  // =========================================================================
-  // Skills
-  // =========================================================================
 
   const refreshSkills = useCallback(async () => {
+    if (!client) return;
     setSkillsLoading(true);
     setSkillsError(null);
     try {
-      if (!isProvider || !ctx?.token) {
-        throw new Error('refreshSkills requires KronosProvider');
-      }
-
-      const res = await directFetch<SkillManageResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/skills/manage',
-        {
-          method: 'POST',
-          body: {
-            operation: 'list',
-          },
-        },
-      );
-
-      setSkills(Array.isArray(res.skills) ? res.skills : []);
+      const response = await client.skills.list();
+      setSkills(Array.isArray(response.skills) ? response.skills : []);
     } catch (error: unknown) {
-      setSkillsError(
-        error instanceof Error ? error.message : 'Failed to load skills',
-      );
+      setSkillsError(error instanceof Error ? error.message : 'Failed to load skills');
       setSkills([]);
     } finally {
       setSkillsLoading(false);
     }
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const createSkill = useCallback(
     async (params: {
@@ -1039,39 +536,24 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       setCreateSkillLoading(true);
       setCreateSkillError(null);
       try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('createSkill requires KronosProvider');
-        }
-
-        const res = await directFetch<SkillManageResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/skills/manage',
-          {
-            method: 'POST',
-            body: {
-              operation: 'create',
-              name: params.name.trim(),
-              description: params.description.trim(),
-              instructions: params.instructions,
-              files: params.files,
-              metadata: params.metadata,
-            },
-          },
-        );
-
+        const response = await getRequiredClient(client).skills.create({
+          name: params.name.trim(),
+          description: params.description.trim(),
+          instructions: params.instructions,
+          files: params.files,
+          metadata: params.metadata,
+        });
         void refreshSkills();
-        return { skillId: res.skill_id ?? null };
+        return { skillId: response.skill_id ?? null };
       } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to create skill';
+        const message = error instanceof Error ? error.message : 'Failed to create skill';
         setCreateSkillError(message);
         return { skillId: null };
       } finally {
         setCreateSkillLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, refreshSkills],
+    [client, refreshSkills],
   );
 
   const readSkill = useCallback(
@@ -1080,28 +562,14 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       mode: SkillReadMode;
       files?: string[];
       fileContent?: SkillFileContentMode;
-    }) => {
-      if (!isProvider || !ctx?.token) {
-        throw new Error('readSkill requires KronosProvider');
-      }
-
-      return directFetch<SkillManageResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/skills/manage',
-        {
-          method: 'POST',
-          body: {
-            operation: 'read',
-            skill_id: params.skillId,
-            mode: params.mode,
-            files: params.files,
-            fileContent: params.fileContent,
-          },
-        },
-      );
-    },
-    [isProvider, ctx?.baseUrl, ctx?.token],
+    }) =>
+      getRequiredClient(client).skills.read({
+        skill_id: params.skillId,
+        mode: params.mode,
+        files: params.files,
+        fileContent: params.fileContent,
+      }),
+    [client],
   );
 
   const updateSkill = useCallback(
@@ -1121,36 +589,20 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       setUpdateSkillLoading(true);
       setUpdateSkillError(null);
       try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('updateSkill requires KronosProvider');
-        }
-
-        const res = await directFetch<SkillManageResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/skills/manage',
-          {
-            method: 'POST',
-            body: {
-              operation: 'update',
-              skill_id: params.skillId,
-              patch: params.patch,
-            },
-          },
-        );
-
+        const response = await getRequiredClient(client).skills.update({
+          skill_id: params.skillId,
+          patch: params.patch,
+        });
         void refreshSkills();
-        return res;
+        return response;
       } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to update skill';
-        setUpdateSkillError(message);
+        setUpdateSkillError(error instanceof Error ? error.message : 'Failed to update skill');
         throw error;
       } finally {
         setUpdateSkillLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, refreshSkills],
+    [client, refreshSkills],
   );
 
   const deleteSkill = useCallback(
@@ -1158,55 +610,22 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       setDeleteSkillLoading(true);
       setDeleteSkillError(null);
       try {
-        if (!isProvider || !ctx?.token) {
-          throw new Error('deleteSkill requires KronosProvider');
-        }
-
-        const res = await directFetch<SkillManageResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/skills/manage',
-          {
-            method: 'POST',
-            body: {
-              operation: 'delete',
-              skill_id: params.skillId,
-            },
-          },
-        );
-
+        const response = await getRequiredClient(client).skills.delete(params.skillId);
         void refreshSkills();
-        return res;
+        return response;
       } catch (error: unknown) {
-        const message =
-          error instanceof Error ? error.message : 'Failed to delete skill';
-        setDeleteSkillError(message);
+        setDeleteSkillError(error instanceof Error ? error.message : 'Failed to delete skill');
         throw error;
       } finally {
         setDeleteSkillLoading(false);
       }
     },
-    [isProvider, ctx?.baseUrl, ctx?.token, refreshSkills],
+    [client, refreshSkills],
   );
 
   const getContextGraph = useCallback(async () => {
-    if (!isProvider || !ctx?.token) {
-      throw new Error('getContextGraph requires KronosProvider');
-    }
-
-    const listed = await directFetch<SkillManageResponse>(
-      ctx.baseUrl,
-      ctx.token,
-      '/v1/skills/manage',
-      {
-        method: 'POST',
-        body: {
-          operation: 'list',
-          include_internal: true,
-        },
-      },
-    );
-
+    const browserClient = getRequiredClient(client);
+    const listed = await browserClient.skills.list({ include_internal: true });
     const match = (listed.skills ?? []).find(
       (skill) => skill.name === INTERNAL_CONTEXT_GRAPH_SKILL_NAME,
     );
@@ -1218,19 +637,10 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       } satisfies ContextGraphSummaryResponse;
     }
 
-    const treeResult = await directFetch<SkillManageResponse>(
-      ctx.baseUrl,
-      ctx.token,
-      '/v1/skills/manage',
-      {
-        method: 'POST',
-        body: {
-          operation: 'read',
-          skill_id: match.skill_id,
-          mode: 'tree',
-        },
-      },
-    );
+    const treeResult = await browserClient.skills.read({
+      skill_id: match.skill_id,
+      mode: 'tree',
+    });
 
     const procedurePaths = (treeResult.tree ?? [])
       .filter(
@@ -1248,50 +658,26 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       } satisfies ContextGraphSummaryResponse;
     }
 
-    const filesResult = await directFetch<SkillManageResponse>(
-      ctx.baseUrl,
-      ctx.token,
-      '/v1/skills/manage',
-      {
-        method: 'POST',
-        body: {
-          operation: 'read',
-          skill_id: match.skill_id,
-          mode: 'files',
-          files: procedurePaths,
-          fileContent: 'full',
-        },
-      },
-    );
+    const filesResult = await browserClient.skills.read({
+      skill_id: match.skill_id,
+      mode: 'files',
+      files: procedurePaths,
+      fileContent: 'full',
+    });
 
     return {
       skill_id: match.skill_id,
       procedures: parseContextGraphProcedures(filesResult.files ?? []),
     } satisfies ContextGraphSummaryResponse;
-  }, [isProvider, ctx?.baseUrl, ctx?.token]);
+  }, [client]);
 
   const readContextGraph = useCallback(
     async (params?: { path?: string }) => {
-      if (!isProvider || !ctx?.token) {
-        throw new Error('readContextGraph requires KronosProvider');
-      }
-
+      const browserClient = getRequiredClient(client);
       const requestedPath = params?.path?.trim() || 'SKILL.md';
       assertReadableContextGraphPath(requestedPath);
 
-      const listed = await directFetch<SkillManageResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/skills/manage',
-        {
-          method: 'POST',
-          body: {
-            operation: 'list',
-            include_internal: true,
-          },
-        },
-      );
-
+      const listed = await browserClient.skills.list({ include_internal: true });
       const match = (listed.skills ?? []).find(
         (skill) => skill.name === INTERNAL_CONTEXT_GRAPH_SKILL_NAME,
       );
@@ -1305,19 +691,10 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
       }
 
       if (requestedPath === 'SKILL.md') {
-        const result = await directFetch<SkillManageResponse>(
-          ctx.baseUrl,
-          ctx.token,
-          '/v1/skills/manage',
-          {
-            method: 'POST',
-            body: {
-              operation: 'read',
-              skill_id: match.skill_id,
-              mode: 'instructions',
-            },
-          },
-        );
+        const result = await browserClient.skills.read({
+          skill_id: match.skill_id,
+          mode: 'instructions',
+        });
 
         return {
           skill_id: match.skill_id,
@@ -1326,25 +703,14 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
         } satisfies ContextGraphReadResponse;
       }
 
-      const result = await directFetch<SkillManageResponse>(
-        ctx.baseUrl,
-        ctx.token,
-        '/v1/skills/manage',
-        {
-          method: 'POST',
-          body: {
-            operation: 'read',
-            skill_id: match.skill_id,
-            mode: 'files',
-            files: [requestedPath],
-            fileContent: 'full',
-          },
-        },
-      );
+      const result = await browserClient.skills.read({
+        skill_id: match.skill_id,
+        mode: 'files',
+        files: [requestedPath],
+        fileContent: 'full',
+      });
 
-      const file = (result.files ?? []).find(
-        (entry) => entry.path === requestedPath,
-      );
+      const file = (result.files ?? []).find((entry) => entry.path === requestedPath);
 
       return {
         skill_id: match.skill_id,
@@ -1352,38 +718,71 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
         content: file?.content ?? null,
       } satisfies ContextGraphReadResponse;
     },
-    [isProvider, ctx?.baseUrl, ctx?.token],
+    [client],
   );
 
-  // =========================================================================
-  // Return
-  // =========================================================================
+  const llmChat = useCallback(
+    (params: LLMChatParams) => getRequiredClient(client).llm.chat(params),
+    [client],
+  );
+
+  const llmChatStream = useCallback(
+    (params: LLMChatParams) => getRequiredClient(client).llm.chatStream(params),
+    [client],
+  );
+
+  // ---------------------------------------------------------------------------
+  // Wallet
+  // ---------------------------------------------------------------------------
+  const [walletBalance, setWalletBalance] = useState<WalletBalanceResponse | null>(null);
+  const [walletBalanceLoading, setWalletBalanceLoading] = useState(false);
+  const [walletBalanceError, setWalletBalanceError] = useState<string | null>(null);
+
+  const refreshWalletBalance = useCallback(async () => {
+    if (!client) return;
+    setWalletBalanceLoading(true);
+    setWalletBalanceError(null);
+    try {
+      const result = await client.wallet.getBalance();
+      setWalletBalance(result);
+    } catch (err) {
+      setWalletBalanceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWalletBalanceLoading(false);
+    }
+  }, [client]);
+
+  const getWalletTransactions = useCallback(
+    (params?: { limit?: number; offset?: number }) =>
+      getRequiredClient(client).wallet.getTransactions(params),
+    [client],
+  );
+
+  useEffect(() => {
+    refreshWalletBalance();
+  }, [refreshWalletBalance]);
 
   return {
+    isConnected: !!client,
     triggers,
     triggersLoading,
     triggersError,
     refreshTriggers,
     getTriggerDetails,
     listTriggerExecutions,
-
     createNlTrigger,
     createLoading,
     createError,
-
     updateTrigger,
     updateLoading,
     updateError,
-
-    deleteTrigger: deleteTriggerFn,
+    deleteTrigger,
     deleteLoading,
     deleteError,
-
     memoryStats,
     memoryStatsLoading,
     memoryStatsError,
     refreshMemoryStats,
-
     costSummary,
     costSummaryLoading,
     costSummaryError,
@@ -1392,56 +791,42 @@ export function useKronos(args?: UseKronosArgs): UseKronosResult {
     costBreakdownLoading,
     costBreakdownError,
     refreshCostBreakdown,
-
     costUsageIngestAverages,
     costUsageIngestAveragesLoading,
     costUsageIngestAveragesError,
     refreshCostUsageIngestAverages,
-
+    grantLlmUsage,
+    grantLlmUsageLoading,
+    grantLlmUsageError,
+    refreshGrantLlmUsage,
     scopes,
     scopesLoading,
     scopesError,
     refreshScopes,
-
     getMCPServer,
     connectMCPServer,
-
-    createScope,
-    createScopeLoading,
-    createScopeError,
-
-    updateScope: updateScopeFn,
-    updateScopeLoading,
-    updateScopeError,
-
-    refreshScope: refreshScopeFn,
-    refreshScopeLoading,
-    refreshScopeError,
-
-    deleteScope: deleteScopeFn,
-    deleteScopeLoading,
-    deleteScopeError,
-
     skills,
     skillsLoading,
     skillsError,
     refreshSkills,
-
     createSkill,
     createSkillLoading,
     createSkillError,
-
     readSkill,
-
     updateSkill,
     updateSkillLoading,
     updateSkillError,
-
     deleteSkill,
     deleteSkillLoading,
     deleteSkillError,
-
     getContextGraph,
     readContextGraph,
+    llmChat,
+    llmChatStream,
+    walletBalance,
+    walletBalanceLoading,
+    walletBalanceError,
+    refreshWalletBalance,
+    getWalletTransactions,
   };
 }

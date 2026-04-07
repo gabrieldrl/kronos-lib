@@ -13,19 +13,6 @@ export type IngestStatus =
 export type IngestPriorityBand = 'low' | 'medium' | 'high';
 export type IngestMemoryDisposition = 'requested' | 'skipped_by_request';
 
-export interface IngestRequest {
-  app_id: string;
-  tenant_user_id: string;
-  source_type: string;
-  priority?: IngestPriorityBand;
-  addToMemory?: boolean;
-  content: {
-    type: 'text';
-    text: string;
-  };
-  metadata?: Record<string, unknown>;
-}
-
 export interface IngestResponse {
   ingest_id: string;
 }
@@ -61,19 +48,14 @@ export interface CreateMCPServerRequest {
   scope_ids?: string[] | null;
   name: string;
   description?: string;
-  options?: {
-    /** Expose `search_skills` and `read_skill`. Defaults to true. */
-    exposeSkillsTool?: boolean;
-    /** Expose the read-only `context_graph` tool. Defaults to false. */
-    exposeContextGraphTool?: boolean;
-  };
 }
 
 export type MCPServerStatus = 'active' | 'disabled';
 
+/** Runtime tools are fixed to `query_memory` and `remember`. */
 export interface MCPServerToolCapabilities {
-  skills: boolean;
-  context_graph: boolean;
+  skills: false;
+  context_graph: false;
 }
 
 export interface CreateMCPServerResponse {
@@ -110,11 +92,6 @@ export interface GetMCPServerResponse extends MCPServerDetails {
   expires_at: string | null;
 }
 
-export interface ConnectMCPServerRequest {
-  app_id: string;
-  tenant_user_id: string;
-}
-
 export interface UpdateMCPServerRequest {
   app_id: string;
   tenant_user_id: string;
@@ -146,6 +123,14 @@ export interface MemoryStatsResponse {
   observation_count: number;
   artifact_count: number;
   scope_count: number;
+  visibility?: 'all_memory' | 'scoped_memory';
+  readable_surfaces?: Array<'artifacts' | 'observations' | 'claims' | 'scopes'>;
+}
+
+export interface MemoryQueryResponse {
+  direct_answer: string;
+  visibility?: 'all_memory' | 'scoped_memory';
+  scope_count?: number;
 }
 
 export interface CostSummaryResponse {
@@ -323,6 +308,10 @@ export interface RefreshScopeResponse {
   backfill_job_id: string;
 }
 
+export interface DeleteScopeResponse {
+  deleted: boolean;
+}
+
 
 
 // =============================================================================
@@ -330,6 +319,8 @@ export interface RefreshScopeResponse {
 // =============================================================================
 
 export type TriggerType = 'cron_recurring' | 'cron_oneoff' | 'nl_webhook';
+
+export type TriggerStatus = 'active' | 'disabled';
 
 export type OnTriggered =
   | {
@@ -341,6 +332,28 @@ export type OnTriggered =
       run: 'freeform';
       freeform: string;
     };
+
+export interface CronRecurringSpec {
+  /** 5-field UTC cron expression, e.g. `"0 9 * * 1-5"` for weekdays at 9 am */
+  cron: string;
+}
+
+export interface CronOneOffSpec {
+  /** ISO 8601 datetime when the trigger fires once */
+  scheduled_at: string;
+}
+
+export interface TriggerUpdatePatch {
+  webhookUrl?: string;
+  title?: string | null;
+  type?: TriggerType;
+  spec?: CronRecurringSpec | CronOneOffSpec | Record<string, unknown>;
+  nextRunAt?: string | null;
+  actionDescription?: string;
+  onTriggered?: OnTriggered | null;
+  status?: TriggerStatus;
+  metadata?: Record<string, unknown>;
+}
 
 export interface TriggerExecutionCounts {
   total_runs: number;
@@ -375,7 +388,7 @@ export interface TriggerRecord {
   action_description?: string | null;
   skill_id?: string | null;
   skill_version_id?: string | null;
-  status?: string | null;
+  status?: TriggerStatus | null;
   last_triggered_at?: string | null;
   next_run_at?: string | null;
   on_triggered?: OnTriggered | null;
@@ -498,52 +511,6 @@ export interface SkillSummaryRecord {
   updated_at?: string | null;
 }
 
-export type SkillManageParams =
-  | {
-      operation: 'create';
-      tenant_user_id: string;
-      name: string;
-      description: string;
-      instructions: string;
-      files?: SkillFileInput[];
-      metadata?: Record<string, unknown>;
-      idempotencyKey?: string;
-    }
-  | {
-      operation: 'list';
-      tenant_user_id: string;
-      include_internal?: boolean;
-    }
-  | {
-      operation: 'read';
-      tenant_user_id: string;
-      skill_id: string;
-      mode: SkillReadMode;
-      files?: string[];
-      fileContent?: SkillFileContentMode;
-    }
-  | {
-      operation: 'update';
-      tenant_user_id: string;
-      skill_id: string;
-      patch: {
-        name?: string;
-        description?: string;
-        instructions?: string;
-        files?: {
-          upsert?: SkillFileInput[];
-          removePaths?: string[];
-        };
-        metadata?: Record<string, unknown> | null;
-      };
-      idempotencyKey?: string;
-    }
-  | {
-      operation: 'delete';
-      tenant_user_id: string;
-      skill_id: string;
-    };
-
 export interface SkillManageResponse {
   success?: boolean;
   operation: 'create' | 'list' | 'read' | 'update' | 'delete';
@@ -580,37 +547,212 @@ export interface ContextGraphReadResponse {
 }
 
 // =============================================================================
-// Frontend tokens
+// Delegated browser tokens
 // =============================================================================
 
-export interface CreateFrontendTokenRequest {
-  tenantUserId: string;
+export interface CreateDelegatedTokenRequest {
   ttlSeconds?: number;
   ops?: string[];
 }
 
-export interface CreateFrontendTokenResponse {
+export interface CreateDelegatedTokenResponse {
   token: string;
   expiresAt: string;
 }
 
-// =============================================================================
-// Client configuration
-// =============================================================================
+export type KronosPermission =
+  | 'all_memory.read'
+  | 'scoped_memory.read'
+  | 'artifacts.read'
+  | 'observations.read'
+  | 'claims.read'
+  | 'memory.write'
+  | 'costs.read'
+  | 'scopes.read'
+  | 'skills.read'
+  | 'skills.write'
+  | 'automations.read'
+  | 'automations.write'
+  | 'mcp.read'
+  | 'mcp.connect'
+  | 'llm.proxy';
 
 export interface KronosClientConfig {
-  /** App API key for Worker authentication (Bearer token) */
-  apiKey: string;
-  /** App ID - used for API key validation and request scoping */
-  appId: string;
+  clientId: string;
+  clientSecret: string;
   /**
-   * Override Worker URL (optional). If omitted, uses `KRONOS_OVERRIDE_WORKER_URL` then
-   * `KRONOS_DEFAULT_WORKER_URL` from `@gdrl/kronos-lib`.
+   * Hosted Kronos app base URL used for OAuth endpoints and consent screens.
+   */
+  baseUrl?: string;
+  /**
+   * Worker base URL used for delegated data operations.
    */
   workerUrl?: string;
-  /**
-   * **Kronos/mastra** base URL (optional). Not mercury-mastra (:4001). If omitted, uses
-   * `KRONOS_OVERRIDE_MASTRA_URL` then `KRONOS_DEFAULT_MASTRA_URL` from `@gdrl/kronos-lib`.
-   */
-  mastraUrl?: string;
 }
+
+export interface KronosUserClientConfig {
+  accessToken: string;
+  /**
+   * Hosted Kronos app base URL used for app-hosted OAuth endpoints when needed.
+   */
+  baseUrl?: string;
+  /**
+   * Worker base URL used for delegated data operations.
+   */
+  workerUrl?: string;
+}
+
+export interface KronosTokenSet {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: string;
+  expiresIn: number;
+  permissions: KronosPermission[];
+  grantId: string;
+  kronosUserId: string;
+  oauthAppId: string;
+  clientId: string;
+}
+
+export interface KronosMcpServerSummary {
+  mcp_server_id: string;
+  scope_ids: string[];
+  status: string;
+  name: string;
+  description: string | null;
+}
+
+export interface KronosGrantSummary {
+  grant_id: string;
+  kronos_user_id: string;
+  permissions: KronosPermission[];
+  read_access_mode: 'all_memory' | 'scoped_memory';
+  llm_allowed_models: string[] | null;
+  llm_monthly_spend_limit_usd: number | null;
+  scope_ids: string[];
+  app: {
+    oauth_app_id: string;
+    client_id: string;
+    name: string;
+    slug: string;
+    description: string | null;
+    logo_url: string | null;
+    homepage_url: string | null;
+  };
+  mcp_server: KronosMcpServerSummary | null;
+}
+
+export interface KronosGrantLlmUsageMonth {
+  month: string;
+  is_current_month: boolean;
+  request_count: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  models: string[];
+  spend_limit_usd: number | null;
+  remaining_limit_usd: number | null;
+  percent_of_limit_used: number | null;
+}
+
+export interface KronosGrantLlmUsageResponse {
+  grant_id: string;
+  kronos_user_id: string;
+  oauth_app_id: string;
+  spend_limit_usd: number | null;
+  months: KronosGrantLlmUsageMonth[];
+}
+
+export interface KronosAuthorizationUrlOptions {
+  redirectUri: string;
+  scopes: KronosPermission[];
+  /** Required when requesting `llm.proxy`; use exact ids/prefix patterns or `all` for unrestricted model access. */
+  llmModels?: string[];
+  state?: string;
+  codeChallenge?: string;
+  codeChallengeMethod?: 'S256';
+}
+
+export interface KronosAuthorizationCodeExchangeParams {
+  code: string;
+  redirectUri: string;
+  codeVerifier?: string;
+}
+
+export interface KronosRefreshTokenParams {
+  refreshToken: string;
+}
+
+export interface KronosRevokeParams {
+  token?: string;
+  grantId?: string;
+}
+
+// =============================================================================
+// LLM Proxy API
+// =============================================================================
+
+export interface LLMMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export interface LLMChatParams {
+  /** OpenRouter model identifier, e.g. 'anthropic/claude-3.5-sonnet' */
+  model: string;
+  messages: LLMMessage[];
+  temperature?: number;
+  max_tokens?: number;
+}
+
+export interface LLMChatResponse {
+  id: string;
+  model: string;
+  choices: Array<{
+    message: { role: string; content: string };
+    finish_reason: string;
+  }>;
+  usage: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    cost?: number;
+  };
+}
+
+export interface LLMStreamChunk {
+  id: string;
+  model: string;
+  choices: Array<{
+    delta: { role?: string; content?: string };
+    finish_reason: string | null;
+  }>;
+}
+
+// =============================================================================
+// Wallet
+// =============================================================================
+
+export interface WalletBalanceResponse {
+  kronos_user_id: string;
+  balance_usd: number;
+  updated_at: string;
+}
+
+export interface WalletTransaction {
+  id: string;
+  type: 'topup' | 'llm_debit' | 'metered_debit' | 'refund' | 'adjustment';
+  amount_usd: number;
+  balance_after_usd: number;
+  description: string;
+  reference_id: string | null;
+  created_at: string;
+}
+
+export interface WalletTransactionsResponse {
+  transactions: WalletTransaction[];
+  limit: number;
+  offset: number;
+}
+

@@ -6,15 +6,16 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { KRONOS_DEFAULT_WORKER_URL } from '../defaults';
 
 export interface KronosProviderProps {
-  /** Base URL of the Kronos worker (e.g. "https://kronos-worker.example.com") */
-  baseUrl: string;
   /**
-   * Async function that returns a fresh frontend token string.
+   * Async function that returns a fresh delegated browser token.
    * Called on mount and whenever the current token is about to expire.
    */
-  getToken: () => Promise<string>;
+  fetchToken: () => Promise<string | { token: string; expiresAt?: string | null }>;
+  /** Base URL of the Kronos worker. Defaults to the production worker URL. */
+  baseUrl?: string;
   children: React.ReactNode;
 }
 
@@ -29,40 +30,38 @@ const KronosContext = createContext<KronosContextValue | null>(null);
 
 const REFRESH_BUFFER_MS = 5 * 60 * 1000; // refresh 5 min before expiry
 
-function parseTokenExpiry(token: string): number | null {
-  try {
-    const withoutPrefix = token.startsWith('kr_ft_') ? token.slice(6) : token;
-    const payloadB64 = withoutPrefix.split('.')[0];
-    if (!payloadB64) return null;
-    const base64 = payloadB64.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
-    const json = atob(padded);
-    const payload = JSON.parse(json) as { exp?: number };
-    if (typeof payload.exp === 'number') {
-      return payload.exp * 1000; // convert to ms
-    }
-  } catch {
-    // ignore parse errors
+function normalizeTokenResponse(
+  value: string | { token: string; expiresAt?: string | null },
+): { token: string; expiresAt: string | null } {
+  if (typeof value === 'string') {
+    return { token: value, expiresAt: null };
   }
-  return null;
+  return {
+    token: value.token,
+    expiresAt: value.expiresAt ?? null,
+  };
 }
 
-export function KronosProvider({ baseUrl, getToken, children }: KronosProviderProps) {
+export function KronosProvider({ baseUrl, fetchToken, children }: KronosProviderProps) {
+  const resolvedBaseUrl = (baseUrl ?? KRONOS_DEFAULT_WORKER_URL).replace(/\/$/, '');
   const [token, setToken] = useState<string | null>(null);
   const [isReady, setIsReady] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const getTokenRef = useRef(getToken);
-  getTokenRef.current = getToken;
+  const fetchTokenRef = useRef(fetchToken);
+  fetchTokenRef.current = fetchToken;
 
   const fetchAndSchedule = useCallback(async () => {
     try {
-      const newToken = await getTokenRef.current();
-      setToken(newToken);
+      const tokenResult = normalizeTokenResponse(await fetchTokenRef.current());
+      setToken(tokenResult.token);
       setIsReady(true);
 
       // Schedule refresh before expiry
       if (timerRef.current) clearTimeout(timerRef.current);
-      const expiryMs = parseTokenExpiry(newToken);
+      const expiryMs =
+        tokenResult.expiresAt != null
+          ? new Date(tokenResult.expiresAt).getTime()
+          : null;
       if (expiryMs) {
         const delayMs = Math.max(expiryMs - Date.now() - REFRESH_BUFFER_MS, 10_000);
         timerRef.current = setTimeout(() => {
@@ -87,7 +86,7 @@ export function KronosProvider({ baseUrl, getToken, children }: KronosProviderPr
   }, [fetchAndSchedule]);
 
   const value: KronosContextValue = {
-    baseUrl: baseUrl.replace(/\/$/, ''),
+    baseUrl: resolvedBaseUrl,
     token,
     isReady,
     refreshToken,

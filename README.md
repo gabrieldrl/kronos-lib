@@ -1,234 +1,280 @@
 # kronos-lib
 
-Lightweight TypeScript SDK for the [Kronos Knowledge Graph](https://github.com/your-org/kronos) API. Use it from Next.js, Node.js, or any JavaScript environment with `fetch` (Node 18+, browsers).
+OAuth-first TypeScript SDK for Kronos.
 
-## Installation
+- `KronosClient` — OAuth URL creation, code exchange, token refresh, revoke, `forUser()` for delegated operations
+- `kronos.forUser(userId)` — delegated memory, triggers, scopes (read-only), costs, MCP, and LLM proxy
+- `KronosProvider` + `useKronos()` — React surface over delegated browser tokens
+- `KronosConnectButton` — drop-in "Connect to Kronos" button component
+
+## Install
 
 ```bash
-npm install kronos-lib
-# or
-pnpm add kronos-lib
-# or
-yarn add kronos-lib
+pnpm add @gdrl/kronos-lib
 ```
 
-## Quick Start
+## Setup
 
-```typescript
-import { KronosClient } from '@gdrl/kronos-lib';
+```ts
+import { createKronos } from "@gdrl/kronos-lib";
 
-const client = new KronosClient({
-  workerUrl: 'https://your-worker.workers.dev',
-  mastraUrl: 'https://your-mastra-server.com',
-  apiKey: 'your-app-api-key',
-  appId: 'your-app-id',
-  tenantUserId: 'user-123',
+const kronos = createKronos({
+  clientId: process.env.KRONOS_CLIENT_ID!,
+  clientSecret: process.env.KRONOS_CLIENT_SECRET!,
+  // workerUrl is optional — reads KRONOS_OVERRIDE_WORKER_URL from env
 });
-
-// Ingest a document
-const { ingest_id } = await client.ingest({
-  source_type: 'email',
-  content: { type: 'text', text: 'Document content...' },
-  metadata: { sender: 'user@example.com' },
-});
-
-// Check ingest status
-const status = await client.getIngestStatus(ingest_id);
-
-// Create an MCP server
-const mcp = await client.createMCPServer({
-  name: 'My MCP Server',
-  collection_ids: ['col-1', 'col-2'],
-  description: 'Optional description',
-});
-
-// Connect to the MCP server (short-lived access token, ~1 day)
-const connection = await client.connectMCPServer({
-  serverId: mcp.mcp_server_id,
-});
-// connection.url is the full MCP endpoint; connection.access_token is the Bearer token.
-
-// Query the knowledge graph
-const results = await client.query({
-  query: 'What happened in Tokyo?',
-  collection_ids: ['col-1', 'col-2'],
-});
-// results.episodes, results.entities, results.attributes, results.direct_answer
-
-// Create a collection
-const collection = await client.createCollection({
-  spec: {
-    name: 'Work Emails',
-    include_query: 'work OR project',
-    scope: 'episode',
-    match_mode: 'broad',
-  },
-  created_by: 'user-123',
-});
-// collection.collection_id, collection.backfill_job_id
-
-// Refresh collections for new episodes
-await client.refreshCollections({ episode_ids: ['ep-1', 'ep-2'] });
 ```
 
-## Configuration
+## OAuth flow
 
-| Option        | Description                                                                 |
-|---------------|-----------------------------------------------------------------------------|
-| `workerUrl`   | Base URL of the Cloudflare Worker (ingest, MCP server create/rotate).      |
-| `mastraUrl`   | Base URL of the Mastra server (query, collections).                         |
-| `apiKey`      | App API key; used as `Authorization: Bearer` for Worker endpoints.         |
-| `appId`       | App ID; injected into Worker and Mastra request bodies.                     |
-| `tenantUserId`| Tenant/user ID; injected into request bodies.                               |
+```ts
+// 1. Build the authorization URL and redirect the user
+const authUrl = kronos.getAuthorizationUrl({
+  redirectUri: "https://yourapp.com/api/kronos/callback",
+  scopes: ["memory.write", "all_memory.read", "mcp.connect", "llm.proxy"],
+  state: "opaque-state",
+  codeChallenge: pkceChallenge,
+});
 
-### Local development
+// 2. After redirect, exchange the code for tokens
+const tokenSet = await kronos.exchangeCode({
+  code: searchParams.get("code")!,
+  redirectUri: "https://yourapp.com/api/kronos/callback",
+  codeVerifier,
+});
 
-Default URLs (when config omits `workerUrl` / `mastraUrl`): Worker `https://kronos.gabedrlam.workers.dev`, Mastra `https://kronos-mastra.gdrl.dev` (`KRONOS_DEFAULT_WORKER_URL` / `KRONOS_DEFAULT_MASTRA_URL`).
+// 3. Create a user client bound to these tokens
+const userClient = kronos.forUser(tokenSet);
+```
 
-To override from the environment (without passing URLs in config), set exactly:
+## Memory
 
-- `KRONOS_OVERRIDE_WORKER_URL` — Kronos Worker base URL (e.g. `http://localhost:8787` for local).
-- `KRONOS_OVERRIDE_MASTRA_URL` — kronos/mastra base URL (e.g. `http://localhost:4111`).
+```ts
+// Query memory
+const result = await userClient.memory.query({ query: "what are my goals for this week?" });
+console.log(result.direct_answer);
 
-Resolution order: **constructor `workerUrl` / `mastraUrl`** → **override env** → **library defaults**.
+// Ingest content
+await userClient.memory.ingest({
+  source_type: "note",
+  content: { type: "text", text: "Weekly goal: ship the v2 auth refactor." },
+  addToMemory: true,
+});
 
-For the browser (`KronosProvider`), mercury-nextjs uses `NEXT_PUBLIC_KRONOS_WORKER_URL` or `KRONOS_OVERRIDE_WORKER_URL`, then the same default Worker URL. Mercury-mastra uses `NEXT_PUBLIC_MERCURY_MASTRA_URL` for mercury-mastra, not Kronos Mastra.
+// Stats
+const stats = await userClient.memory.getStats();
+```
 
-## API Overview
+## Triggers
 
-### Ingest (Worker)
+Triggers fire a webhook when a condition is met. There are two ways to create one.
 
-- **`ingest(params)`** – Submit a document. Requires `source_type` and `content: { type: 'text', text }`. Optional: `metadata`, `addToMemory`, `idempotencyKey`. `addToMemory` defaults to `true`; set it to `false` to run ingest-trigger workflows without chunking or adding the content to memory. If `idempotencyKey` is omitted, one is generated. Returns `{ ingest_id }`.
-- **`getIngestStatus(ingestId)`** – Get status and progress of an ingest.
+### NL trigger — describe the schedule in plain English
 
-### MCP Servers (Worker)
+Kronos classifies the schedule automatically using its LLM pipeline.
 
-Connect with **`connectMCPServer`** and call the MCP HTTP endpoint with the Bearer token. Built-in tools (names are stable for prompts) include **`query_agentic_memory`**, **`remember`** (async text ingest with optional JSON `metadata`, returns `ingest_started` / `ingest_id`), plus optional **`search_skills`** / **`read_skill`** and **`context_graph`** when enabled on the server.
+```ts
+const result = await userClient.triggers.create({
+  description: "every weekday at 9am UTC",
+  webhookUrl: "https://yourapp.com/api/webhooks/kronos-trigger",
+  webhookSecret: process.env.TRIGGER_WEBHOOK_SECRET!,
+  title: "Morning standup prompt",
+  actionDescription: "Send a standup prompt to the team Slack channel",
+});
 
-- **`createMCPServer(params)`** – Create an MCP server. Requires `name`, `collection_ids`. Optional: `description`. Returns MCP server metadata including `mcp_server_id`.
-- **`listMCPServers(params)`** – List MCP servers for a user. Returns metadata only (no token).
-- **`getMCPServer(params)`** – Get MCP server metadata by `serverId` (no token).
-- **`connectMCPServer(params)`** – Issue a short-lived MCP access token for a server. Returns `{ mcp_server_id, url, access_token, expires_at }`.
-- **`rotateMCPServerToken(serverId)`** – Legacy token rotation endpoint (generally not needed with short-lived connect tokens).
+console.log(result.triggerId); // may be undefined while classification is async
+```
 
-### Query (Mastra)
+### Scheduled trigger — explicit type and spec
 
-- **`query(params)`** – Query the graph. Requires `query`, `collection_ids`. Returns `{ episodes, entities, attributes, direct_answer? }`.
+Use `schedule()` when you know exactly what you want.
 
-### Collections (Mastra)
+```ts
+import type { CronRecurringSpec, CronOneOffSpec } from "@gdrl/kronos-lib";
 
-- **`createCollection(params)`** – Create a collection. Requires `spec` (e.g. `name`, `include_query`, `scope`, `match_mode`), `created_by`. Optional: `description`. Returns `{ collection_id, backfill_job_id }`.
-- **`refreshCollections(params)`** – Refresh collection membership for `episode_ids`. Optional: `mode` (default `'new_episodes_only'`). Returns `{ accepted: true }`.
+// Recurring — 5-field UTC cron
+const { triggerId } = await userClient.triggers.schedule({
+  title: "Daily digest",
+  type: "cron_recurring",
+  spec: { cron: "0 17 * * 1-5" } satisfies CronRecurringSpec, // weekdays at 5pm UTC
+  webhookUrl: "https://yourapp.com/api/webhooks/kronos-trigger",
+  webhookSecret: process.env.TRIGGER_WEBHOOK_SECRET!,
+  actionDescription: "Send the user their daily activity digest",
+});
 
-## Idempotency
+// One-off — fire once at a specific time
+const { triggerId: oneOffId } = await userClient.triggers.schedule({
+  title: "Product launch reminder",
+  type: "cron_oneoff",
+  spec: { scheduled_at: "2026-05-01T09:00:00Z" } satisfies CronOneOffSpec,
+  webhookUrl: "https://yourapp.com/api/webhooks/kronos-trigger",
+  webhookSecret: process.env.TRIGGER_WEBHOOK_SECRET!,
+});
+```
 
-For `ingest`, the Worker requires an `Idempotency-Key` header. You can pass `idempotencyKey` in the options; if omitted, the SDK generates one. For true idempotency (e.g. retries), pass a stable key (e.g. hash of `source_type` + `content.text` or your own id).
+### List, inspect, and manage
 
-## Error Handling
+```ts
+// List all triggers
+const { triggers } = await userClient.triggers.list();
 
-The SDK throws typed errors for HTTP failures:
+// Get a specific trigger with execution history
+const trigger = await userClient.triggers.get(triggerId);
+console.log(trigger.status, trigger.next_run_at, trigger.execution_counts);
 
-- `KronosBadRequestError` (400)
-- `KronosUnauthorizedError` (401)
-- `KronosForbiddenError` (403)
-- `KronosNotFoundError` (404)
-- `KronosServerError` (5xx)
-- `KronosError` (other)
+// Update title or action
+await userClient.triggers.update(triggerId, {
+  title: "Updated title",
+  actionDescription: "New action text",
+});
 
-All extend `KronosError` and include `status`, `code`, and `body` when available.
+// Pause and resume without deleting
+await userClient.triggers.pause(triggerId);
+await userClient.triggers.resume(triggerId);
 
-```typescript
-import { KronosClient, KronosNotFoundError } from '@gdrl/kronos-lib';
+// Delete
+await userClient.triggers.delete(triggerId);
+
+// List recent executions
+const { executions } = await userClient.triggers.listExecutions(triggerId, {
+  limit: 20,
+  offset: 0,
+});
+```
+
+### Verifying trigger webhook payloads
+
+```ts
+import { verifyWebhookSecret } from "@gdrl/kronos-lib";
+
+// In your webhook handler:
+const isValid = await verifyWebhookSecret(
+  request.headers.get("x-kronos-signature")!,
+  await request.text(),
+  process.env.TRIGGER_WEBHOOK_SECRET!,
+);
+if (!isValid) return new Response("Unauthorized", { status: 401 });
+```
+
+## MCP server
+
+```ts
+// Get a grant-scoped MCP server URL and token
+const { url, access_token } = await userClient.mcp.connect();
+// Drop url + access_token into any MCP-compatible client
+```
+
+## LLM proxy
+
+Route LLM calls through Kronos for usage tracking and spend limits.
+
+```ts
+// OpenAI-compatible config — works with Vercel AI SDK, Mastra, and any OpenAI client
+const config = userClient.llm.asOpenAIConfig("anthropic/claude-3.5-sonnet");
+// { baseURL, apiKey, model }
+
+// Pass a conversationId to group related calls in the logs UI
+const config = userClient.llm.asOpenAIConfig("google/gemini-2.0-flash", {
+  conversationId: threadId,
+});
+```
+
+### AI SDK provider-style model
+
+Use `@gdrl/kronos-lib/ai-sdk` so app code can pass `kronos("model-id")` directly.
+
+```ts
+import { createKronosAI } from "@gdrl/kronos-lib/ai-sdk";
+import { ToolLoopAgent, stepCountIs } from "ai";
+
+const { kronos } = createKronosAI({
+  clientSecret: process.env.KRONOS_SYSTEM_WEB_CLIENT_SECRET!,
+  // Optional: user-scoped billing if provided.
+  // Omit to bill the developer account tied to this client secret.
+  kronosUserId: currentUserId,
+});
+
+const agent = new ToolLoopAgent({
+  model: kronos("openai/gpt-5-mini"),
+  stopWhen: stepCountIs(8),
+});
+```
+
+## Scopes (Read-Only)
+
+Scope management (create, update, delete, refresh) is handled through the Kronos dashboard. Client apps can list and read scopes.
+
+```ts
+const { scopes } = await userClient.scopes.list();
+const scope = await userClient.scopes.get(scopeId);
+```
+
+## React
+
+```tsx
+import { KronosProvider, useKronos, KronosConnectButton } from "@gdrl/kronos-lib/react";
+
+// Wrap your app
+function App() {
+  return (
+    <KronosProvider
+      fetchToken={async () => {
+        const res = await fetch("/api/kronos-token");
+        return res.json(); // { token: string; expiresAt?: string }
+      }}
+    >
+      <Panel />
+    </KronosProvider>
+  );
+}
+
+// Consume in any child component
+function Panel() {
+  const { triggers, scopes, isConnected, refreshTriggers } = useKronos();
+  return <pre>{JSON.stringify(triggers, null, 2)}</pre>;
+}
+
+// "Connect to Kronos" button — renders as <a href={connectUrl}>
+function ConnectSection() {
+  return <KronosConnectButton connectUrl="/api/kronos/connect" />;
+}
+```
+
+## Permissions
+
+| Permission | Description |
+|---|---|
+| `all_memory.read` | Read all memory (mutually exclusive with `scoped_memory.read`) |
+| `scoped_memory.read` | Read memory through scopes only |
+| `artifacts.read` | Read artifact surface |
+| `observations.read` | Read observations surface |
+| `claims.read` | Read claims surface |
+| `memory.write` | Ingest new content |
+| `costs.read` | Read usage and cost data |
+| `scopes.read` | List and read scopes |
+| `automations.read` | List and read triggers |
+| `automations.write` | Create, update, delete triggers |
+| `mcp.read` | Read MCP server details |
+| `mcp.connect` | Connect to MCP server and get an access token |
+| `llm.proxy` | Route LLM calls through Kronos proxy |
+
+## Errors
+
+```ts
+import { KronosUnauthorizedError, KronosNotFoundError } from "@gdrl/kronos-lib";
 
 try {
-  await client.getIngestStatus('missing-id');
-} catch (e) {
-  if (e instanceof KronosNotFoundError) {
-    console.log('Ingest not found:', e.body);
+  await userClient.triggers.get(triggerId);
+} catch (err) {
+  if (err instanceof KronosNotFoundError) {
+    // handle 404
   }
-  throw e;
 }
 ```
 
-## React integration (optional)
-
-If you're building a React or Next.js app, you can use the optional React hook
-exported from the `kronos-lib/react` subpath.
-
-### `useKronos` (triggers)
-
-For now, `useKronos` focuses on trigger operations (more domains can be added over time):
-
-```tsx
-import { useKronos, type KronosTriggerOps } from '@gdrl/kronos-lib/react';
-
-const ops: KronosTriggerOps = {
-  async listTriggers() {
-    // Example: call your own app route that proxies to Kronos
-    const response = await fetch('/api/mercury/triggers');
-    const body = await response.json();
-    return {
-      triggers: body.triggers ?? [],
-      count: body.count ?? (body.triggers ?? []).length,
-    };
-  },
-  async createNlTrigger(params) {
-    // Your app must supply webhookUrl / webhookSecret (e.g. env via a route you implement).
-    const res = await fetch('/api/your-server/create-nl-trigger', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const body = await res.json();
-    return { triggerId: body.trigger_id ?? null };
-  },
-};
-```
-
-With **`KronosProvider`**, call `createNlTrigger({ title, nl, actionDescription, webhookUrl, webhookSecret })` the same way — the library does not read env; you pass strings from your app.
-
-```tsx
-// Example: load URL/secret (your route), then create
-const { webhookUrl, webhookSecret } = await fetch('/api/trigger-webhook-config').then((r) =>
-  r.json(),
-);
-await createNlTrigger({ title, nl, actionDescription, webhookUrl, webhookSecret });
-
-function Automations() {
-  const {
-    triggers,
-    triggersLoading,
-    triggersError,
-    refreshTriggers,
-    createNlTrigger,
-    createLoading,
-    createError,
-  } = useKronos({ ops, tenantUserId: 'current-user' });
-
-  // ...render UI...
-}
-```
-
-This pattern lets you keep API keys and webhook secrets on the server (behind your own API routes),
-while still getting a clean React hook surface for reading and creating triggers.
-
-## Types
-
-All request/response types are exported:
-
-- `IngestRequest`, `IngestResponse`, `IngestStatusResponse`
-- `CreateMCPServerRequest`, `CreateMCPServerResponse`, `MCPServerDetails`, `ListMCPServersResponse`, `GetMCPServerResponse`, `ConnectMCPServerRequest`, `ConnectMCPServerResponse`
-- `RotateMCPServerTokenRequest`, `RotateMCPServerTokenResponse`
-- `QueryRequest`, `QueryResponse` (and related query types as exported from the package)
-- `CollectionSpec`, `CreateCollectionRequest`, `CreateCollectionResponse`
-- `RefreshCollectionsRequest`, `RefreshCollectionsResponse`
-- `KronosClientConfig`
+All typed errors: `KronosBadRequestError`, `KronosUnauthorizedError`, `KronosForbiddenError`, `KronosNotFoundError`, `KronosServerError`.
 
 ## Requirements
 
-- Node.js 18+ or a modern browser (uses global `fetch`)
-- TypeScript 4.7+ recommended for types
-
-## License
-
-MIT
+- Node 18+ or a modern browser with `fetch`
+- React 18+ if using the `react` subpath

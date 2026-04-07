@@ -100,7 +100,7 @@ export async function verifyKronosWebhookSignature(params: {
  * 
  * @example
  * ```typescript
- * import { verifyWebhookSecret } from '@gdrl/kronos-lib/webhook-verification';
+ * import { verifyWebhookSecret } from '@gdrl/kronos-lib';
  * 
  * const isValid = verifyWebhookSecret(
  *   request.headers.get('X-Kronos-Webhook-Secret'),
